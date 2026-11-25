@@ -17,8 +17,10 @@ add() { out+="$1"$'\n'; }
 cleared=""
 [ "$src" != clear ] || cleared=$(cleared_note "$keep" "$PPID")
 binding=$(chat_binding "$keep" "$sid" "$title" "$([ "$src" != clear ] || printf '%s' "$PPID")")
-# The chat a /clear ended carries on here, unbound if the user unbound it.
+# The chat a /clear ended, or the desktop app chat this session belongs to, carries on here, unbound if the user unbound
+# it.
 [ "$cleared" != off ] || touch "$st/unbound-$sid"
+[ -n "$binding" ] || ! hf=$(host_file "$keep") || [ "$(cat "$hf" 2>/dev/null)" != off ] || touch "$st/unbound-$sid"
 [ -z "$title" ] || printf '%s\n' "$title" > "$st/seen-$sid"
 if [ -n "$title" ] && ! keep_title "$title"; then
   printf '%s\n' "$title" > "$st/name-$sid"
@@ -29,6 +31,7 @@ fi
 # the track's name, except a fork, which is a second chat with the same name and is offered the next number once.
 if [ -n "$binding" ] && [ -f "$keep/$binding/STATE.md" ]; then
   title_map "$keep" "$sid" "$binding"
+  host_map "$keep" "$binding"
   [ -f "$st/name-asked-$sid" ] || printf '%s\n' "$binding" > "$st/name-asked-$sid"
   if [ "$src" = fork ] && [ -n "$title" ] && [ ! -f "$st/rename-$sid" ] && names_chats "$keep" "$binding"; then
     want=$(name_offer "$keep" "fork-of-$sid" "${title% · [0-9]*}")
@@ -41,9 +44,9 @@ fi
 [ "$src" = "clear" ] && rm -f "$st/compactions-$sid" "$st/offered-$sid" "$st/judged-$sid" "$st/health-$sid"
 
 # Housekeeping: runtime files of old sessions only pile up, and a resumed chat rebinds from its title. Stamps, the
-# deep-review records, the tracks remembered for chats the user named, chats kept whole and where each model compacts
-# are kept: they matter most after a long pause, and closing a track removes its own.
-find "$st" -type f ! -name .gitignore ! -name 'stamp-*' ! -name 'deep-*' ! -name 'named-*' ! -name 'whole-*' ! -name 'limit-*' -mtime +"${TRACKSIDE_STATE_DAYS:-30}" -exec rm -f {} + 2>/dev/null
+# deep-review records, the tracks remembered for chats' names and desktop app chats, chats kept whole and where each
+# model compacts are kept: they matter most after a long pause, and closing a track removes its own.
+find "$st" -type f ! -name .gitignore ! -name 'stamp-*' ! -name 'deep-*' ! -name 'named-*' ! -name 'host-*' ! -name 'whole-*' ! -name 'limit-*' -mtime +"${TRACKSIDE_STATE_DAYS:-30}" -exec rm -f {} + 2>/dev/null
 [ -n "$binding" ] && printf '%s\n' "$binding" > "$st/track-$sid"
 # A chat the app started without its title may only lack it: the prompt hook may rebind it at its first message. A
 # compaction or resume keeps the chat, so an unbound one there was unbound on purpose.

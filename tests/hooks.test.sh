@@ -5,7 +5,7 @@ H="$(cd "$(dirname "$0")/../plugins/trackside" && pwd)"
 R=$(mktemp -d "${TMPDIR:-/tmp}/trackside-test.XXXXXX")
 trap 'rm -rf "$R"' EXIT
 export CLAUDE_PROJECT_DIR="$R"
-unset COMPACT_LIMIT TRACKSIDE_IDLE_DAYS TRACKSIDE_STATE_DAYS TRACKSIDE_SAVE_MINUTES CLAUDE_CODE_ENTRYPOINT
+unset COMPACT_LIMIT TRACKSIDE_IDLE_DAYS TRACKSIDE_STATE_DAYS TRACKSIDE_SAVE_MINUTES CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_HOST_SESSION_ID
 K="$R/.trackside"
 st="$K/.state"
 pass=0; fail=0
@@ -275,6 +275,25 @@ hook load '{"session_id":"nm15","source":"fork","session_title":"Review of 12"}'
 ok "nor the next number to a fork there" '[ "$(cat "$st/track-nm15")" = nm/two ] && [ ! -f "$st/rename-nm15" ]'
 rm -rf "${K:?}/nm"; rm -f "${st:?}"/*-nm[0-9]* "${st:?}"/*-nm-none "$(nf "nm/one · 2")" "$(nf "nm/one · 5")" "$(nf "nm/one · 6")" "$(nf nm/one)" "$(nf nm/two)" "$(nf "Review of 12")"
 
+echo "--- the desktop app's chats"
+CLAUDE_CODE_HOST_SESSION_ID=local_t1 hook bind '{"session_id":"h1","prompt":"/trackside:start shop/tickets"}' >/dev/null
+ok "binding records the track of the desktop app chat the session belongs to" '[ "$(cat "$st/host-local_t1")" = shop/tickets ]'
+out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t1 hook load '{"session_id":"h2","source":"startup"}')
+ok "a desktop clear, which starts a new session as startup with no title, keeps the chat on its track from the start" '[ "$(cat "$st/track-h2" 2>/dev/null)" = shop/tickets ] && [[ "$out" == *"Active track: shop/tickets"* ]]'
+out=$(printf '%s' '{"session_id":"h2","source":"startup"}' | CLAUDE_CODE_HOST_SESSION_ID=local_t1 "$H/hooks/notice.sh")
+ok "and the user is shown it" '[ "$(jq -r .systemMessage <<<"$out")" = "trackside: this chat is bound to shop/tickets." ]'
+out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t2 hook load '{"session_id":"h3","source":"startup"}')
+ok "another desktop chat isn't bound by it" '[ ! -f "$st/track-h3" ] && [[ "$out" == *"No track is bound"* ]]'
+CLAUDE_CODE_HOST_SESSION_ID=local_t1 hook bind '{"session_id":"h2","prompt":"/trackside:start off"}' >/dev/null
+out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t1 hook load '{"session_id":"h4","source":"startup"}')
+ok "a desktop chat the user unbound stays unbound after a clear, and isn't bound on its own" '[ ! -f "$st/track-h4" ] && [ "$(cat "$st/host-local_t1")" = off ] && [[ "$out" == *"The user unbound this chat from its track, so don'"'"'t bind it on your own"* ]]'
+out=$(hook load '{"session_id":"h5","source":"startup"}')
+ok "outside the desktop app there's no such link" '[ ! -f "$st/track-h5" ]'
+printf 'shop/research\n' > "$st/track-h6"
+CLAUDE_CODE_HOST_SESSION_ID=local_t3 hook bind '{"session_id":"h6","prompt":"go on"}' >/dev/null
+ok "a desktop chat bound before the link existed gets it at its next message" '[ "$(cat "$st/host-local_t3")" = shop/research ]'
+rm -f "${st:?}"/host-local_t* "${st:?}"/track-h[0-9] "${st:?}"/unbound-h[0-9] "${st:?}"/pending-h[0-9]
+
 echo "--- a chat that moved to another folder"
 M=$(mktemp -d "${TMPDIR:-/tmp}/trackside-moved.XXXXXX")
 out=$(printf '{"session_id":"mv1","prompt":"/trackside:start shop/tickets","cwd":"%s"}' "$R/api" | CLAUDE_PROJECT_DIR="$M" "$H/hooks/bind.sh")
@@ -479,7 +498,11 @@ ok "which offers it" '[[ "$out" == *"This chat has compacted 2 time(s). Offer on
 echo bogus > "$st/compactions-s1"
 out=$(hook load '{"session_id":"s1","source":"compact"}')
 ok "a corrupt counter restarts at 1" '[[ "$out" == *"compacted 1 time"* ]]'
+out=$(printf '%s' '{"session_id":"s1","trigger":"manual"}' | "$H/hooks/compact.sh")
+ok "a compaction fresh didn't ask for gets no instructions from trackside" '[ -z "$out" ]'
 touch "$st/fresh-s1"
+out=$(printf '%s' '{"session_id":"s1","trigger":"manual"}' | "$H/hooks/compact.sh")
+ok "one fresh asked for gets its instructions from trackside, so the user types only /compact" '[ "$out" = "Keep only the current task; the track'"'"'s files hold the rest." ] && [ -f "$st/fresh-s1" ] && [ "$(jq -r ".hooks.PreCompact[0].hooks[0].command" "$H/hooks/hooks.json")" = "\${CLAUDE_PLUGIN_ROOT}/hooks/compact.sh" ]'
 out=$(hook load '{"session_id":"s1","source":"compact"}')
 ok "a compaction /trackside:fresh asked for starts the count over, like a clear" '[ ! -f "$st/compactions-s1" ] && [ ! -f "$st/fresh-s1" ] && [[ "$out" == *"just compacted for /trackside:fresh"* && "$out" == *"Active track: shop/tickets"* ]]'
 touch -t 202001010000 "$st/fresh-s1"
@@ -577,8 +600,10 @@ ok "old session files are cleared at chat start" '[ ! -f "$st/track-old" ] && [ 
 ok "the current chat keeps its binding even if its file was old" '[ "$(cat "$st/track-s1" 2>/dev/null)" = shop/tickets ] && [[ "$out" == *"Active track: shop/tickets"* ]]'
 
 echo "--- closing"
-printf 'x\n' > "$st/stamp-shop@research.docs"
+printf 'x\n' > "$st/stamp-shop@research.docs"; printf 'shop/research\n' > "$st/host-local_a1"; printf 'shop/tickets\n' > "$st/host-local_a2"
 out=$(bash "$H/scripts/archive.sh" "$R" shop/research)
+ok "closing a track forgets the desktop chats on it, and only those" '[ ! -f "$st/host-local_a1" ] && [ "$(cat "$st/host-local_a2")" = shop/tickets ]'
+rm -f "${st:?}"/host-local_a*
 ok "closing a track moves it into the archive" '[ -f "$K/_archive/shop/research/STATE.md" ] && [ ! -e "$K/shop/research" ] && [[ "$out" == *"Moved .trackside/shop/research to .trackside/_archive/shop/research"* ]]'
 ok "both chats bound to it are unbound, others keep theirs" '[ ! -f "$st/track-s2" ] && [ ! -f "$st/track-s5" ] && [ -f "$st/track-s1" ] && [[ "$out" == *"Chats unbound: 2"* ]]'
 ok "closing forgets the names remembered for it" '[ ! -f "$(nf "My review")" ]'
@@ -833,7 +858,8 @@ printf 'x\n' > "$G/real.txt"; touch -t "$later" "$G/real.txt"
 out=$(bash "$H/scripts/freshness.sh" "$G" app/main)
 ok "a real untracked file still counts" '[[ "$out" == *"uncommitted changes differ: 1 file(s) now, 0 then"* ]]'
 rm -f "$G/real.txt"
-gitenv() { GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com "$@"; }
+# The user's global git config, such as a global ignore file, would change what these tests see.
+gitenv() { GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com "$@"; }
 out=$(gitenv bash "$H/scripts/setup-git.sh" "$G" 2>&1; echo "exit=$?")
 ok "setup-git needs a choice" '[[ "$out" == *"exit=1"* ]] && [ ! -e "$G/.trackside/.git" ]'
 out=$(gitenv bash "$H/scripts/setup-git.sh" "$G" ignore history)
@@ -885,6 +911,7 @@ printf 'shop is a plain word here; .trackside/shop/FEATURE.md\n' >> "$NK/shop/FE
 mkdir -p "$NK/_archive/shop/old"; printf 'from shop/tickets\n' > "$NK/_archive/shop/old/STATE.md"
 printf 'shop/tickets\n' > "$NS/track-n1"; printf 'shop/tickets\n' > "$NS/seen-n1"; printf 'shop/tickets\n' > "$NS/track-n2"; printf 'shop/research\n' > "$NS/track-n3"
 printf 'x\n' > "$NS/stamp-shop@tickets"; printf 'x\n' > "$NS/stamp-shop@tickets.docs"; printf '1 2 x\n' > "$NS/deep-shop@tickets"
+printf 'shop/tickets\n' > "$NS/host-local_n1"
 printf 'shop/tickets\n' > "$NS/track-n4"; printf 'Review chat\n' > "$NS/name-n4"; printf 'Review chat\n' > "$NS/seen-n4"
 printf 'shop/tickets\n' > "$NS/track-n5"; printf 'shop/tickets · 2\n' | tee "$NS/name-n5" > "$NS/seen-n5"
 NF=$(. "$H/scripts/common.sh"; name_file "$NK" "Review chat"); printf 'shop/tickets\n' > "$NF"
@@ -892,6 +919,7 @@ out=$(bash "$H/scripts/rename.sh" "$N" shop/tickets build)
 ok "renaming a track moves its folder and updates its headers" '[ -f "$NK/shop/build/STATE.md" ] && [ ! -e "$NK/shop/tickets" ] && head -1 "$NK/shop/build/STATE.md" | grep -qx "# State: shop/build" && head -1 "$NK/shop/build/CONTEXT.md" | grep -qx "# Track: shop/build"'
 ok "its chats stay bound and get the new name at their next message" '[ "$(cat "$NS/track-n1")" = shop/build ] && [ "$(cat "$NS/track-n2")" = shop/build ] && [ "$(cat "$NS/title-n1")" = shop/build ] && [ ! -f "$NS/title-n2" ] && [ "$(cat "$NS/track-n3")" = shop/research ] && [ ! -f "$NS/title-n3" ] && [[ "$out" == *"renamed at their next message: 2"* ]]'
 ok "a chat the user named stays bound, keeps its name, and its remembered track follows" '[ "$(cat "$NS/track-n4")" = shop/build ] && [ ! -f "$NS/title-n4" ] && [ "$(cat "$NF")" = shop/build ] && [[ "$out" == *"Chats kept bound: 4, renamed at their next message: 2"* ]]'
+ok "a desktop chat on it follows it" '[ "$(cat "$NS/host-local_n1")" = shop/build ]'
 ok "a numbered name trackside offered follows the track and keeps its number" '[ "$(cat "$NS/title-n5")" = "shop/build · 2" ]'
 ok "its stamps and deep-review record follow it" '[ -f "$NS/stamp-shop@build" ] && [ ! -e "$NS/stamp-shop@tickets" ] && [ -f "$NS/stamp-shop@build.docs" ] && [ ! -e "$NS/stamp-shop@tickets.docs" ] && [ -f "$NS/deep-shop@build" ] && [ ! -e "$NS/deep-shop@tickets" ]'
 ok "its stamp follows it" '[ -f "$NS/stamp-shop@build" ] && [ ! -e "$NS/stamp-shop@tickets" ]'

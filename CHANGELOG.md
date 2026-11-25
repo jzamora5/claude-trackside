@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.26.3 · 2026-11-24
+
+`/trackside:fresh` in the desktop app keeps the chat on its track again. The app clears a chat by starting it over as a new session, in a new process, as "startup" and without its title, so neither trackside's note at a clear nor the chat's name linked it to its track; the first message brought no name either. A cleared chat then started unbound, and its agent bound it to the track its first message seemed to fit (it picked `reviews/prs` for a code review on `fintech-toolkit/build`). trackside now links each desktop chat to its track by the app's id for the chat in the sidebar (`CLAUDE_CODE_HOST_SESSION_ID`), which a clear keeps, so the chat is back on its track before your first message. Unbinding carries over the same way, and renaming or closing a track updates the link.
+
+After `/trackside:fresh` in VS Code and the terminal, you type just `/compact`. A new PreCompact hook gives that compaction its instructions, to keep only the current task since the track's files hold the rest. Before, fresh asked you to type them after `/compact`, and in VS Code they didn't reach the compaction: the command ran without them.
+
 ## 0.26.2 · 2026-11-12
 
 `/trackside:fresh` no longer leaves a second chat in VS Code and the terminal. There, `/clear` starts a new conversation and keeps the old one in the list, under the same name when the chat has one. Where fresh can't clear the chat itself, it now gives you a `/compact` line to type, which keeps one chat, and that compaction starts the count of compactions over, like a clear. In the desktop app it still clears the chat. You type `/trackside:fresh` the same way everywhere.

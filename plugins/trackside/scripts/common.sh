@@ -70,6 +70,7 @@ bind_chat() {
   rm -f "$1/.state/unbound-$2"
   printf '%s\n' "$target" > "$1/.state/track-$2"
   title_map "$1" "$2" "$target"
+  host_map "$1" "$target"
   printf '%s' "$target"
 }
 
@@ -94,6 +95,7 @@ unbind_chat() {
     "$1/.state/rename-$2" "$1/.state/rename-shown-$2"
   touch "$1/.state/unbound-$2"
   title_map "$1" "$2" off
+  host_map "$1" off
   printf '%s' "$before"
 }
 
@@ -104,6 +106,21 @@ unbind_chat() {
 cleared_note() {
   local f="$1/.state/cleared-$2"
   [ -n "$2" ] && [ -n "$(find "$f" -mmin -1 2>/dev/null)" ] && cat "$f"
+}
+
+# trackside links a desktop app chat to its track by the app's id for the chat in its sidebar,
+# CLAUDE_CODE_HOST_SESSION_ID, because clearing it there was seen (2026-11-24) to start a new session in a new process,
+# as "startup" and without its title, while the id stayed the same. host-<id> holds the track that chat is on, or "off"
+# when the user unbound it. host_file <keep> prints its path, when there's an id.
+host_file() {
+  local h="${CLAUDE_CODE_HOST_SESSION_ID:-}"
+  [[ "$h" =~ ^[A-Za-z0-9._-]+$ ]] && printf '%s/.state/host-%s' "$1" "$h"
+}
+# host_map <keep> <track|off>
+host_map() {
+  local f
+  f=$(host_file "$1") || return 0
+  printf '%s\n' "$2" > "$f"
 }
 
 # name_offer <keep> <session id> <name>: <name>, or, when another chat has it, "<name> · 2" or the next number no chat
@@ -401,8 +418,8 @@ cut_over=$(( hook_limit - 200 ))
 cut_to=$(( hook_limit - 400 ))
 
 # chat_binding <keep> <session id> <title> [process id after /clear]: the track a starting chat is on: its binding,
-# else the track of the chat a /clear just ended, else the track remembered for its title, else the track its title
-# names. Reads only, so the reload hooks, which run in parallel, agree on it.
+# else the track of the chat a /clear just ended, else the track of its desktop app chat, else the track remembered for
+# its title, else the track its title names. Reads only, so the reload hooks, which run in parallel, agree on it.
 chat_binding() {
   local b named c
   b=$(cat "$1/.state/track-$2" 2>/dev/null || true)
@@ -412,6 +429,12 @@ chat_binding() {
     c=$(cleared_note "$1" "$4")
     [ "$c" != off ] || return 0
     [ -n "$c" ] && [ -f "$1/$c/STATE.md" ] && b="$c"
+  fi
+  # The desktop app's chat this session belongs to.
+  if [ -z "$b" ] && c=$(host_file "$1") && [ -f "$c" ]; then
+    c=$(cat "$c")
+    [ "$c" != off ] || return 0
+    [ -f "$1/$c/STATE.md" ] && b="$c"
   fi
   # Where the user last left a chat with this title (title_map) comes before the track a title names, so a chat that
   # took a track's name and then left the track doesn't go back to it.

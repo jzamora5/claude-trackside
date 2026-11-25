@@ -76,7 +76,7 @@ for b in "$st"/track-*; do
   renamed=$((renamed + 1))
 done
 echo "Chats kept bound: $kept, renamed at their next message: $renamed"
-for m in "$st"/named-*; do
+for m in "$st"/named-* "$st"/host-*; do
   [ -f "$m" ] || continue
   v=$(cat "$m")
   if [ -n "$track" ]; then

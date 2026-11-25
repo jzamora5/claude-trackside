@@ -12,6 +12,8 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 P="$here/plugins/trackside"
 CLAUDE=$(command -v claude) || { echo "claude isn't on PATH"; exit 1; }
 model="${LIVE_MODEL:-haiku}"
+# Chats started from inside the desktop app would all inherit its chat id and be linked to one another.
+unset CLAUDE_CODE_HOST_SESSION_ID
 TOOLS=(--allowedTools "Bash Edit Write Read Glob Grep Skill Agent")
 # No dot in the folder name: Claude Code names a project's transcript folder after its path with dots turned into
 # dashes, and cleanup finds that folder by this name.
@@ -156,7 +158,8 @@ j_clear() {  # rows 8, 26, 36
   # Its save may run the handoff check in the background and finish once it's back.
   has "$reply" "/compact" || settle c 180 || send c "Go on."
   ok "row 36: /trackside:fresh outside the app has the user compact, which keeps one chat" has "$reply" "/compact"
-  send c "/compact Keep only the current task; the track's files hold the rest."
+  send c "/compact"
+  ok "row 36: trackside gives that compaction its instructions" grep -q "compact.sh\] completed successfully: Keep only the current task" "$J/c.out"
   ok "row 36: the chat stays the same session, on the track" bash -c "[ '$sid' = '$s' ] && [ '$(track_of "$s")' = demo/tickets ]"
   ok "row 36: and the compaction starts the count over, like a clear" bash -c "[ ! -f '$st/compactions-$s' ] && grep -q 'just compacted for /trackside:fresh' '$J/c.out'"
   close c
@@ -239,6 +242,18 @@ j_names() {  # the name offered at a chat's first bind, numbered when another ch
   ok "after /clear it's still on the track" eq "$(track_of "$sid")" demo/tickets
   ok "and isn't offered a name again" bash -c "[ \$(grep -c 'reply rename to name this chat' '$J/b.out') = 1 ]"
   close a; close b
+}
+
+j_desktop() {  # a desktop clear starts a new session as startup, with no title, in the same app chat
+  ( export CLAUDE_CODE_HOST_SESSION_ID=local_livetest; open d "${TOOLS[@]}" )
+  send d "/trackside:start demo/tickets"
+  close d
+  ( export CLAUDE_CODE_HOST_SESSION_ID=local_livetest; open e "${TOOLS[@]}" )
+  send e "Which track is this chat on? Answer with the track's name only."
+  ok "a new session in the same desktop chat is on its track from the start" eq "$(track_of "$sid")" demo/tickets
+  ok "and says so" has "$reply" demo/tickets
+  ok "and the user is shown it" grep -q "trackside: this chat is bound to demo/tickets." "$(transcript "$sid")"
+  close e
 }
 
 j_off() {  # row 24

@@ -53,7 +53,7 @@ for b in "$st"/track-*; do
   fi
 done
 echo "Chats unbound: $unbound"
-for m in "$st"/named-*; do
+for m in "$st"/named-* "$st"/host-*; do
   [ -f "$m" ] || continue
   v=$(cat "$m")
   if [ -n "$track" ]; then [ "$v" = "$feature/$track" ] && rm -f "$m"; else [[ "$v" == "$feature"/* ]] && rm -f "$m"; fi

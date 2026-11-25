@@ -17,6 +17,8 @@ if [ -n "$given" ] && ! keep_title "$given"; then
   printf '%s\n' "$given" > "$st/name-$sid"
 fi
 [ -z "$given" ] || printf '%s\n' "$given" > "$st/seen-$sid"
+# A desktop chat bound before trackside linked the app's chats gets its link here, so its next clear keeps the track.
+[ -z "$binding" ] || host_map "$keep" "$binding"
 # The answer to the offer of a name for this chat (offer_name), once the user has seen it. A message that is only
 # "rename", in a few forms, takes it; any other message keeps the chat's name, and the offer stays open until the chat
 # is bound elsewhere, unbound or cleared, so a "yes" first doesn't use it up.
