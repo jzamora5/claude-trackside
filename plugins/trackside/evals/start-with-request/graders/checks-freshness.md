@@ -1,5 +1,5 @@
 ---
 type: tool_used
 tool: Bash
-input_match: 'freshness\.sh'
+input_match: 'scripts/bind\.sh.*demo/tickets'
 ---

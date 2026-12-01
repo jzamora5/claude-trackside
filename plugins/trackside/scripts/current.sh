@@ -4,14 +4,15 @@
 # isn't bound and lists the tracks.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-root=$(keep_root "${1:?project root}" "$PWD")
+proj=$(canon "${1:?project root}")
+root=$(keep_root "$proj" "$PWD")
 sid="${2:-}"
 keep=$(keep_dir "$root")
 [[ "$sid" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "No valid session id: $sid" >&2; exit 1; }
 [ -d "$keep" ] || { echo "No trackside folder at $keep, so this chat isn't on a track."; exit 0; }
 
-b=$(cat "$keep/.state/track-$sid" 2>/dev/null || true)
-if [ -z "$b" ] || [ ! -f "$keep/$b/STATE.md" ]; then
+b=$(binding_of "$keep" "$sid")
+if [ -z "$b" ] || [ "$b" = off ]; then
   echo "This chat isn't bound to a track."
   bash "$(dirname "$0")/status.sh" "$root"
   exit 0

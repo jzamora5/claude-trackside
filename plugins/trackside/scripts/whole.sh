@@ -4,7 +4,8 @@
 # Says where the chat's transcript is and how long Claude Code keeps it, since a chat kept for an audit needs it.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-root=$(keep_root "${1:?project root}" "$PWD")
+proj=$(canon "${1:?project root}")
+root=$(keep_root "$proj" "$PWD")
 sid="${2:-}"
 keep=$(keep_dir "$root")
 [[ "$sid" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "No valid session id: $sid" >&2; exit 1; }

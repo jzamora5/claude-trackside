@@ -5,7 +5,8 @@
 # again.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-root=$(keep_root "${1:?project root}" "$PWD")
+proj=$(canon "${1:?project root}")
+root=$(keep_root "$proj" "$PWD")
 f="$root/.claude/settings.local.json"
 rule="Edit(/.trackside/**)"
 mkdir -p "$root/.claude"

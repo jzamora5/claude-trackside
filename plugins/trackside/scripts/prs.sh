@@ -3,10 +3,13 @@
 # <repo>#<number>, where <repo> is a folder on FEATURE.md's Repos line, skipping lines that already say it merged or
 # closed. Each one that merged or closed is marked on the lines that name it, as "api#12 (merged 2026-10-24)", here
 # rather than by the agent, which skipped that quiet edit in live runs. It only reads from gh, in that repo's folder,
-# at most 10 per run, and prints nothing for a pull request gh can't read, or at all without gh.
+# and prints nothing for a pull request gh can't read, or at all without gh. Each check is a network call of about a
+# second, so a run checks at most 10, keeping /trackside:next quick; the ones marked merged or closed drop out of the
+# next run.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-root=$(keep_root "${1:?project root}" "$PWD")
+proj=$(canon "${1:?project root}")
+root=$(keep_root "$proj" "$PWD")
 track="${2:?<feature>/<track>}"
 keep=$(keep_dir "$root")
 state="$keep/$track/STATE.md"
@@ -15,7 +18,7 @@ state="$keep/$track/STATE.md"
 # mark <repo> <number> <mark>: adds " (<mark>)" after the first mention of <repo>#<number> on each line that doesn't
 # already say merged or closed.
 mark() {
-  local tmp; tmp=$(mktemp "$state.XXXXXX") || return 0
+  local tmp; tmp=$(mktemp "$(state_tmp "$keep")/state.XXXXXX") || return 0
   awk -v r="$1" -v n="$2" -v m="$3" '
     function marked(line,   s, out, i, k, f, at, len, pre, post) {
       s = line; out = ""

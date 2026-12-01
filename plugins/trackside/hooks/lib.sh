@@ -6,9 +6,15 @@ set -uo pipefail
 command -v jq >/dev/null 2>&1 || exit 0
 . "$(dirname "${BASH_SOURCE[0]}")/../scripts/common.sh"
 
-input=$(cat)
+# A hook that already read its input, to decide early whether to run, passes it on in $input.
+[ -n "${input+x}" ] || input=$(cat)
 field() { jq -r "$1 // \"\"" <<<"$input" 2>/dev/null; }
-root=$(keep_root "${CLAUDE_PROJECT_DIR:-$PWD}" "$(field .cwd)")
+# The fields the hooks use, in one jq call: each hook runs often, and every jq call costs about as much as the rest of
+# a quick hook together.
+sid="" cwd="" src="" stitle="" prompt="" transcript="" event="" tool="" cmd="" file="" agent="" reason="" trigger="" stop_active=""
+eval "$(jq -r '@sh "sid=\(.session_id // "") cwd=\(.cwd // "") src=\(.source // "") stitle=\(.session_title // "") prompt=\(.prompt // "") transcript=\(.transcript_path // "") event=\(.hook_event_name // "") tool=\(.tool_name // "") cmd=\(.tool_input.command // "") file=\(.tool_input.file_path // .tool_input.notebook_path // "") agent=\(.tool_input.subagent_type // "") reason=\(.reason // "") trigger=\(.trigger // "") stop_active=\(.stop_hook_active // false)"' <<<"$input" 2>/dev/null)" || exit 0
+proj=$(canon "${CLAUDE_PROJECT_DIR:-$PWD}")
+root=$(keep_root "$proj" "$cwd")
 keep=$(keep_dir "$root")
 [ -d "$keep" ] || exit 0
 st="$keep/.state"
@@ -17,8 +23,17 @@ if [ ! -d "$st" ]; then
   printf '*\n' > "$st/.gitignore"
 fi
 
-sid=$(field .session_id)
-[[ "$sid" =~ ^[A-Za-z0-9._-]+$ ]] || exit 0
-binding=$(cat "$st/track-$sid" 2>/dev/null || true)
-# In a Claude Code worktree session, CLAUDE_PROJECT_DIR stays at the main checkout and cwd is the worktree.
-worktree=$(worktree_root "$root" "$(field .cwd)")
+[[ "${sid:-}" =~ ^[A-Za-z0-9._-]+$ ]] || exit 0
+# The Claude Code process of this session: hooks were seen (Claude Code 2.1, 2026-11) to run as its direct children.
+claude_pid=$PPID
+# The chat's track, or nothing when it isn't on one; unbound is 1 when the user unbound it.
+binding=$(binding_of "$keep" "$sid")
+unbound=""
+[ "$binding" != off ] || { binding=""; unbound=1; }
+# In a Claude Code worktree session, CLAUDE_PROJECT_DIR stays at the main checkout and cwd is the worktree. SessionStart
+# records it in wt-<session>, so a chat that later cd's into a worktree, say to run its tests, stays what it started as.
+if [ -f "$st/wt-$sid" ]; then
+  worktree=$(cat "$st/wt-$sid")
+else
+  worktree=$(worktree_root "$root" "$(canon "${cwd:-$proj}")")
+fi

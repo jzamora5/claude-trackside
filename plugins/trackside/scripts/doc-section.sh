@@ -4,14 +4,15 @@
 # The lookup skill runs it, so a chat reads the source itself rather than a summary of it.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-root=$(keep_root "${1:?project root}" "$PWD")
+proj=$(canon "${1:?project root}")
+root=$(keep_root "$proj" "$PWD")
 sid="${2:-}"
 query="${3:-}"
 keep=$(keep_dir "$root")
 [[ "$sid" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "No valid session id: $sid" >&2; exit 1; }
 [ -n "$query" ] || { echo "Say what to look up: an ID such as AD-28, or words from a heading." >&2; exit 1; }
-b=$(cat "$keep/.state/track-$sid" 2>/dev/null || true)
-[ -n "$b" ] || { echo "This chat isn't bound to a track, so there are no source docs to look in."; exit 0; }
+b=$(binding_of "$keep" "$sid")
+[ -n "$b" ] && [ "$b" != off ] || { echo "This chat isn't bound to a track, so there are no source docs to look in."; exit 0; }
 docs=$(source_docs "$keep" "${b%%/*}")
 [ -n "$docs" ] || { echo "${b%%/*}'s FEATURE.md names no source docs."; exit 0; }
 
@@ -43,6 +44,7 @@ out=$(printf '%s\n' "$docs" | while IFS= read -r d; do
         print line[h]; if (h + 1 < k) print line[h + 1]
         print line[k]; shown[k] = 1; found = 1
       }
+      # The other lines that mention it are a pointer list, not the answer, so 15 is enough to show where else to look.
       m = 0
       for (k = 1; k <= NR; k++) {
         if (shown[k]) continue
@@ -55,7 +57,9 @@ out=$(printf '%s\n' "$docs" | while IFS= read -r d; do
     }' "$root/$d"
 done)
 [ -n "$out" ] || { echo "Nothing in the source docs matches \"$query\". Try other words from the heading, or an ID."; exit 0; }
-# With several matches, where each one is comes first, so a cut never hides where to read the rest.
+# With several matches, where each one is comes first, so a cut never hides where to read the rest. The output goes into
+# the chat, which re-reads it at every later call, so it stays at 8,000 bytes, about two pages; past 50 matches the words
+# are too loose to be useful, and the list says so.
 index=""
 n=$(printf '%s\n' "$out" | grep -c '^== ')
 if [ "$n" -gt 1 ]; then

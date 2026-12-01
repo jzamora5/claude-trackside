@@ -23,7 +23,7 @@ claude plugin install trackside@claude-trackside
 
 1. **Start a track.** In your project, type `/trackside:start` and say what you're working on. The agent proposes a feature and a track, and creates them once you confirm.
 2. **Work as usual.** The agent keeps the track's state current as it works. `/clear`, a resume or a compaction reloads it on its own, and later chats bind to the right track when you start work.
-3. **When a chat gets long,** take the offer to clear it and continue: `/trackside:fresh` saves the track, clears the chat, and the cleared chat picks up where it left off, with a line showing which track it's on.
+3. **When a chat gets long,** take the offer to clear it and continue: `/trackside:fresh` saves the track and starts the chat over (the desktop app clears it; in VS Code and the terminal you type `/compact`, which keeps one chat), and it picks up where it left off, with a line showing which track it's on.
 
 To use it in one project only, add this to that project's `.claude/settings.json` instead of installing it globally:
 
@@ -92,8 +92,8 @@ These environment variables change the defaults:
 | Variable | Default | What it sets |
 | --- | --- | --- |
 | `TRACKSIDE_SAVE_MINUTES` | 15 | Minutes between requests to update STATE.md; 0 asks after every working turn |
-| `COMPACT_LIMIT` | 2 | Compactions after which a chat is offered a clear, whatever its size |
-| `TRACKSIDE_OFFER_PERCENT` | 90 | Share of the size at which the chat's model compacts that brings the offer |
+| `TRACKSIDE_COMPACT_LIMIT` | 2 | Compactions after which a chat is offered a clear, whatever its size (`COMPACT_LIMIT`, its name before 0.27.0, still works) |
+| `TRACKSIDE_OFFER_PERCENT` | 90 | Share of the size at which the chat compacts that brings the offer |
 | `TRACKSIDE_JUDGE_TOKENS` | 300000 | Context size at which the judge first checks a chat; 0 turns the judge off |
 | `TRACKSIDE_JUDGE_STEP` | 200000 | More context before the judge checks again; 0 checks once per compaction |
 | `TRACKSIDE_JUDGE_MODEL` | haiku | Model the judge runs on |
@@ -135,12 +135,12 @@ Session handoff tools write a summary when you ask for one, for one session or o
 
 ## Status
 
-Version 0.26.3, early ([changelog](CHANGELOG.md)). Until 0.15.0 the plugin was called keep; two other Claude Code plugins use that name, and Claude Code runs the hooks of only one enabled plugin per name.
+Version 0.27.0, early ([changelog](CHANGELOG.md)). Until 0.15.0 the plugin was called keep; two other Claude Code plugins use that name, and Claude Code runs the hooks of only one enabled plugin per name.
 
 - **Hooks and scripts:** tested with simulated hook inputs (`bash tests/hooks.test.sh`) on macOS's bash 3.2.
 - **Agent behavior:** 30 behaviors are checked in real headless sessions with `claude plugin eval` (`bash tests/evals.sh`, cases in `plugins/trackside/evals/`).
 - **Where each rule lives:** `tests/rule-homes.tsv` lists each rule stated in more than one file, and the tests fail when a rule turns up anywhere else.
-- **Journeys across several messages:** `bash tests/live.sh` replays 18 journeys in real headless sessions, such as `/clear`, resume, a fork, two compactions, two chats on one track, the permission prompts and the judge. It checks the state files, what the hooks told the agent and the replies. It runs on Haiku by default for about $0.35, and reruns a journey once when a check fails, since answers vary from run to run.
+- **Journeys across several messages:** `bash tests/live.sh` replays 20 journeys in real headless sessions, such as `/clear`, resume, a fork, two compactions, two chats on one track, an Inbox line reaching an open chat, the permission prompts and the judge. It checks the state files, what the hooks told the agent and the replies. It runs on Haiku by default for about $0.35, and reruns a journey once when a check fails, since answers vary from run to run.
 - **Desktop app:** a clear there starts the chat over as a new session in a new process, with the same id for the chat in the sidebar. That was checked against the app's own processes, and `tests/live.sh` simulates it.
 
 [How trackside works](docs/how-it-works.md) has the details.

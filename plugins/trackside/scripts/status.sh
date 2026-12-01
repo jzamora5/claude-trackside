@@ -3,7 +3,8 @@
 # flagging idle ones.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-root=$(keep_root "${1:-$PWD}" "$PWD")
+proj=$(canon "${1:-$PWD}")
+root=$(keep_root "$proj" "$PWD")
 keep=$(keep_dir "$root")
 idle="${TRACKSIDE_IDLE_DAYS:-14}"
 

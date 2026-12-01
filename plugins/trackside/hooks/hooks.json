@@ -31,7 +31,7 @@
         ]
       },
       {
-        "matcher": "startup|clear|fork",
+        "matcher": "startup|clear|fork|compact",
         "hooks": [
           {
             "type": "command",

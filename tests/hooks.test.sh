@@ -5,13 +5,22 @@ H="$(cd "$(dirname "$0")/../plugins/trackside" && pwd)"
 R=$(mktemp -d "${TMPDIR:-/tmp}/trackside-test.XXXXXX")
 trap 'rm -rf "$R"' EXIT
 export CLAUDE_PROJECT_DIR="$R"
-unset COMPACT_LIMIT TRACKSIDE_IDLE_DAYS TRACKSIDE_STATE_DAYS TRACKSIDE_SAVE_MINUTES CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_HOST_SESSION_ID
+# Settings and git configuration from the machine running the tests don't apply.
+unset ${!TRACKSIDE_@} COMPACT_LIMIT CLAUDE_CODE_AUTO_COMPACT_WINDOW CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_HOST_SESSION_ID
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 K="$R/.trackside"
 st="$K/.state"
 pass=0; fail=0
-ok() { if eval "$2"; then pass=$((pass + 1)); echo "PASS $1"; else fail=$((fail + 1)); echo "FAIL $1"; fi; }
+# ok <what> <check>: with SHOW set, a failed check also prints the start of $out.
+ok() { if eval "$2"; then pass=$((pass + 1)); echo "PASS $1"; else fail=$((fail + 1)); echo "FAIL $1"; [ -z "${SHOW:-}" ] || printf '%s\n' "${out:-}" | head -c 2500 | sed 's/^/    | /'; fi; }
 hook() { printf '%s' "$2" | "$H/hooks/$1.sh"; [ "$1" != load ] || printf '%s' "$2" | "$H/hooks/load-state.sh"; }
 q() { git -C "$1" "${@:2}" >/dev/null 2>&1; }
+bound() { cat "$st/track-$1" 2>/dev/null; }
+# A track's unsaved-work note: nd <track> is its folder; note_add <track> <session> <-|ended> [seconds] [kinds] writes a
+# chat's line in it, and note_has <track> <session> says whether the chat has one.
+nd() { printf '%s/unsaved-%s@%s' "$st" "${1%%/*}" "${1#*/}"; }
+note_add() { mkdir -p "$(nd "$1")"; printf '2026-11-01 10:00\t%s\t%s\t%s\t%s\n' "$2" "$3" "${4:-$(date +%s)}" "${5:-edit}" > "$(nd "$1")/$2"; }
+note_has() { [ -f "$(nd "$1")/$2" ]; }
 
 # A project with two repos and two features: "shop" (two tracks) and "solo" (one track).
 for r in api web; do
@@ -67,7 +76,7 @@ hook load '{"session_id":"rb1","source":"startup"}' >/dev/null
 ok "a chat that starts unbound is marked for one rebind at its first message" '[ -f "$st/pending-rb1" ]'
 for s in rb2 rb3 rb4 rb5 rb6; do touch "$st/pending-$s"; done
 out=$(hook bind '{"session_id":"rb1","prompt":"continue","session_title":"My research chat"}')
-ok "a chat that started unbound is put back on its track from its name at the first message" '[ "$(cat "$st/track-rb1" 2>/dev/null)" = shop/research ] && [[ "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")" == "This chat is back on its track, shop/research, by its name \"My research chat\": the app started it without its name, so this is the reload it would have had. Before you answer, read .trackside/shop/research/STATE.md"*"propose STATE.md'"'"'s Next step and wait for the user'"'"'s OK"*"Active track: shop/research"* ]] && [ ! -f "$st/pending-rb1" ]'
+ok "a chat that started unbound is put back on its track from its name at the first message" '[ "$(cat "$st/track-rb1" 2>/dev/null)" = shop/research ] && [[ "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")" == "This chat is back on its track, shop/research, by its name \"My research chat\": the app started it without its name, so this is the reload it would have had. Before you answer, read .trackside/shop/research/STATE.md. Don'"'"'t mention this unless the user asks."*"Active track: shop/research"* ]] && [ ! -f "$st/pending-rb1" ]'
 ok "and the user is shown which track, before any warning" '[ "$(jq -r .systemMessage <<<"$out")" = "trackside: this chat is bound to shop/research." ]'
 out=$(hook bind '{"session_id":"rb2","prompt":"go on","session_title":"shop/tickets"}')
 ok "so is one named after its track" '[ "$(cat "$st/track-rb2" 2>/dev/null)" = shop/tickets ]'
@@ -85,11 +94,11 @@ ok "only at the first message after an unbound start: a later unbound chat isn't
 hook bind '{"session_id":"rb8","prompt":"/trackside:start shop/tickets"}' >/dev/null
 bash "$H/scripts/bind.sh" "$R" rb8 off >/dev/null
 out=$(hook bind '{"session_id":"rb8","prompt":"thanks","session_title":"shop/tickets"}')
-ok "so a chat unbound by asking in words stays unbound while the app still shows the track as its title" '[ ! -f "$st/track-rb8" ] && [[ "$out" != *"back on its track"* ]]'
-printf '2026-11-01 10:00\tgone\tended\t%s\n' "$(date +%s)" > "$st/stamp-shop@research.unsaved"; touch "$st/pending-rb9"
+ok "so a chat unbound by asking in words stays unbound while the app still shows the track as its title" '[ "$(bound rb8)" = off ] && [[ "$out" != *"back on its track"* ]]'
+note_add shop/research gone ended; touch "$st/pending-rb9"
 out=$(hook bind '{"session_id":"rb9","prompt":"go on","session_title":"My research chat"}')
 ok "the rebound chat gets the whole reload, such as the gap a chat that ended left" '[[ "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")" == *"The last chat on this track left off on 2026-11-01 10:00"* ]] && [ -f "$st/gap-rb9" ]'
-rm -f "$st/stamp-shop@research.unsaved"; touch "$st/pending-rb10"
+rm -rf "$(nd shop/research)"; touch "$st/pending-rb10"
 out=$(hook bind '{"session_id":"rb10","prompt":"/trackside:start off","session_title":"My research chat"}')
 ok "a first message that is /trackside:start itself isn't rebound first" '[ ! -f "$st/track-rb10" ] && [[ "$out" != *"back on its track"* ]]'
 hook load '{"session_id":"rb11","source":"compact"}' >/dev/null
@@ -97,19 +106,19 @@ ok "a compaction or resume of an unbound chat doesn't mark it for a rebind" '[ !
 hook bind '{"session_id":"rb12","prompt":"/trackside:start shop/research"}' >/dev/null; bash "$H/scripts/bind.sh" "$R" rb12 off >/dev/null
 hook load '{"session_id":"rb12","source":"compact","session_title":"shop/research"}' >/dev/null
 hook bind '{"session_id":"rb12","prompt":"go on","session_title":"shop/research"}' >/dev/null
-ok "a chat unbound in words stays unbound through a compaction while the app still shows the track as its title" '[ ! -f "$st/track-rb12" ]'
+ok "a chat unbound in words stays unbound through a compaction while the app still shows the track as its title" '[ "$(bound rb12)" = off ]'
 bash "$H/scripts/bind.sh" "$R" rb12 shop/research >/dev/null
 ok "binding it again clears that" '[ ! -f "$st/unbound-rb12" ] && [ "$(cat "$st/track-rb12")" = shop/research ]'
 rm -f "${st:?}"/*-rb[0-9] "${st:?}"/*-rb1[0-9]
-(. "$H/scripts/common.sh"; rm -f "$(name_file "$K" "My research chat")" "$(name_file "$K" "Left alone")")
+(. "$H/scripts/common.sh"; rm -f "$(name_file "$K" "My research chat")" "$(name_file "$K" "Left alone")" "$(name_file "$K" "shop/tickets")")
 
 echo "--- binding from the start skill"
 out=$(bash "$H/scripts/bind.sh" "$R" b1 shop/research)
 ok "the bind script binds a full name, and has the agent make the offer of the track's name in its line that says so" '[ "$(head -1 <<<"$out")" = "Bound this chat to shop/research." ] && [[ "$(sed -n 2p <<<"$out")" == "Add to the line that tells the user the chat is bound, in these words: reply rename to name this chat \"shop/research"*"Don'"'"'t rename the chat yourself." ]] && [ -f "$st/rename-shown-b1" ]'
 out=$(hook bind '{"session_id":"b1","prompt":"yes, go ahead"}')
-ok "a reply other than rename keeps the chat's name, and the offer stays open" '[ -z "$out" ] && [ -f "$st/rename-b1" ] && [ ! -f "$st/title-b1" ]'
+ok "a reply other than rename keeps the chat's name, and closes the offer" '[ -z "$out" ] && [ ! -f "$st/rename-b1" ] && [ ! -f "$st/title-b1" ]'
 out=$(hook bind '{"session_id":"b1","prompt":"Yes, rename it."}')
-ok "so a rename after it still takes it" '[[ "$(jq -r .hookSpecificOutput.sessionTitle <<<"$out")" == shop/research* ]] && [ ! -f "$st/rename-b1" ]'
+ok "so a later rename, said about something else, can't take it" '[ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ]'
 bash "$H/scripts/bind.sh" "$R" b1 shop/research >/dev/null
 ok "binding the same track again neither renames the chat nor offers again" '[ ! -f "$st/title-b1" ] && [ ! -f "$st/rename-b1" ]'
 out=$(hook bind '{"session_id":"b2","prompt":"/trackside:start shop/tickets"}'); bash "$H/scripts/bind.sh" "$R" b2 shop/tickets >/dev/null
@@ -123,34 +132,38 @@ out=$(hook bind '{"session_id":"b2","prompt":"/trackside:start shop/research"}')
 ok "a typed switch with unsaved work doesn't rebind" '[ -z "$out" ] && [ "$(cat "$st/track-b2")" = shop/tickets ]'
 out=$(bash "$H/scripts/bind.sh" "$R" b2 shop/research 2>&1; echo "exit=$?")
 ok "and the bind script says to save it there first" '[[ "$out" == *"unsaved work on shop/tickets. Save it there first"* && "$out" == *"exit=2"* ]] && [ "$(cat "$st/track-b2")" = shop/tickets ]'
-printf '2026-10-27 10:00\tb2\t-\n' > "$st/stamp-shop@tickets.unsaved"; touch "$st/owed-b2"
+note_add shop/tickets b2 -; touch "$st/owed-b2"
 out=$(bash "$H/scripts/bind.sh" "$R" b2 shop/research move)
-ok "with move, the save skill switches it anyway, its unsaved work going along" '[ "$out" = "Bound this chat to shop/research." ] && [ "$(cat "$st/track-b2")" = shop/research ] && [ -f "$st/dirty-b2" ] && [ ! -f "$st/owed-b2" ]'
-ok "and the old track's note about that work goes" '[ ! -f "$st/stamp-shop@tickets.unsaved" ]'
-printf '2026-10-27 10:00\tother\t-\n' > "$st/stamp-shop@research.unsaved"
+ok "with move, the save skill switches it anyway, its unsaved work going along" '[ "$(head -1 <<<"$out")" = "Bound this chat to shop/research." ] && [ "$(cat "$st/track-b2")" = shop/research ] && [ -f "$st/dirty-b2" ] && [ ! -f "$st/owed-b2" ]'
+ok "and the old track's note about that work goes" '! note_has shop/tickets b2'
+note_add shop/research other -
 bash "$H/scripts/bind.sh" "$R" b2 shop/tickets move >/dev/null
-ok "while another chat's note stays" '[ -f "$st/stamp-shop@research.unsaved" ]'
-rm -f "$st/stamp-shop@research.unsaved"; printf 'shop/tickets\n' > "$st/track-b2"; rm -f "$st/title-b2"
+ok "while another chat's note stays" 'note_has shop/research other'
+rm -rf "$(nd shop/research)"; printf 'shop/tickets\n' > "$st/track-b2"; rm -f "$st/title-b2"
 rm -f "$st/dirty-b2"
 out=$(bash "$H/scripts/bind.sh" "$R" b2 shop/research)
-ok "once it's saved, the chat switches" '[ "$out" = "Bound this chat to shop/research." ] && [ ! -f "$st/title-b2" ]'
+ok "once it's saved, the chat switches" '[ "$(head -1 <<<"$out")" = "Bound this chat to shop/research." ] && [ ! -f "$st/title-b2" ]'
+ok "and the agent is told what every chat on the track is told" '[[ "$out" == *"What trackside tells every chat on this track:"*"Active track: shop/research"*"Before your first reply, read the files FEATURE.md and CONTEXT.md list under"* ]]'
 touch "$st/dirty-b2"
 out=$(bash "$H/scripts/bind.sh" "$R" b2 off)
-ok "off unbinds the chat and says its unsaved work wasn't saved" '[ ! -f "$st/track-b2" ] && [ ! -f "$st/dirty-b2" ] && [ "$out" = "Unbound this chat from shop/research. Its work since the last save wasn'"'"'t saved there." ]'
+ok "off unbinds the chat and says its unsaved work wasn't saved" '[ "$(bound b2)" = off ] && [ ! -f "$st/dirty-b2" ] && [ "$out" = "Unbound this chat from shop/research. Its work since the last save wasn'"'"'t saved there." ]'
 out=$(hook bind '{"session_id":"b2","prompt":"ok"}')
 ok "unbinding renames nothing" '[ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ]'
 out=$(hook end '{"session_id":"b2","reason":"clear"}' >/dev/null; hook load '{"session_id":"b10","source":"clear"}')
-ok "a /clear hands the unbinding to the chat it starts, in the same process, which isn't bound on its own" '[ ! -f "$st/track-b10" ] && [ -f "$st/unbound-b10" ] && [[ "$out" == *"The user unbound this chat from its track, so don'"'"'t bind it on your own"* ]]'
+ok "a /clear hands the unbinding to the chat it starts, in the same process, which isn't bound on its own" '[ "$(bound b10)" = off ] && [[ "$out" == *"The user unbound this chat from its track, so don'"'"'t bind it on your own"* ]]'
 rm -f "${st:?}"/cleared-*
 out=$(hook load '{"session_id":"b9","source":"clear","session_title":"shop/research (unbound)"}')
-ok "a cleared chat with that title stays unbound, and isn't bound on its own" '[ ! -f "$st/track-b9" ] && [[ "$out" == *"No track is bound"* && "$out" == *"The user unbound this chat from its track, so don'"'"'t bind it on your own"* && "$out" != *"bind the chat to it right away"* ]]'
+ok "a cleared chat with that title stays unbound, and isn't bound on its own" '[ "$(bound b9)" = off ] && [[ "$out" == *"No track is bound"* && "$out" == *"The user unbound this chat from its track, so don'"'"'t bind it on your own"* && "$out" != *"bind the chat to it right away"* ]]'
 out=$(bash "$H/scripts/bind.sh" "$R" b2 off)
-ok "off on an unbound chat says so" '[ "$out" = "This chat isn'"'"'t bound to a track." ]'
+ok "off on an unbound chat says so" '[ "$out" = "This chat isn'"'"'t bound to a track, and trackside won'"'"'t bind it on its own." ]'
 hook bind '{"session_id":"b4","prompt":"/trackside:start shop/tickets"}' >/dev/null
+touch "$st/dirty-b4" "$st/owed-b4"
 out=$(hook bind '{"session_id":"b4","prompt":"/trackside:start off"}')
-ok "a typed /trackside:start off unbinds and renames nothing" '[ ! -f "$st/track-b4" ] && [ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ]'
+ok "a typed /trackside:start off is left to the start skill, with no save asked for first and nothing renamed" '[ "$(bound b4)" = shop/tickets ] && [[ "$out" != *"isn'"'"'t in"* ]] && [ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ]'
+out=$(bash "$H/scripts/bind.sh" "$R" b4 off)
+ok "whose bind script unbinds it" '[ "$(bound b4)" = off ] && [ "$out" = "Unbound this chat from shop/tickets. Its work since the last save wasn'"'"'t saved there." ]'
 B=$(mktemp -d "${TMPDIR:-/tmp}/trackside-nojq.XXXXXX")
-for c in dirname mkdir cat basename wc tr rm grep sed head touch; do ln -s "$(command -v "$c")" "$B/$c"; done
+for c in dirname mkdir cat basename wc tr rm grep sed head touch awk find sort cut paste date cksum mktemp mv ls; do ln -s "$(command -v "$c")" "$B/$c"; done
 out=$(PATH="$B" /bin/bash "$H/scripts/bind.sh" "$R" j1 shop/research)
 ok "without jq, binding says trackside's hooks are off" '[[ "$out" == *"Bound this chat to shop/research."* && "$out" == *"jq isn'"'"'t installed"* ]]'
 out=$(bash "$H/scripts/bind.sh" "$R" j2 shop/research)
@@ -186,22 +199,22 @@ ok "every skill about tracks mentions the word workspace" '[ -z "$(grep -L "work
 echo "--- chats the user named"
 nf() { (. "$H/scripts/common.sh"; name_file "$K" "$1"); }
 hook load '{"session_id":"u1","source":"startup","session_title":"CASH-508 withdrawal"}' >/dev/null
-ok "trackside records the name a user gave a chat" '[ "$(cat "$st/name-u1")" = "CASH-508 withdrawal" ]'
+ok "trackside records the name a user gave a chat" '[ "$(cat "$st/seen-u1")" = "CASH-508 withdrawal" ]'
 out=$(hook bind '{"session_id":"u1","prompt":"/trackside:start shop/tickets"}')
 ok "binding it keeps that name, offers the track's, and remembers its track" '[ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ] && [[ "$(jq -r ".systemMessage // empty" <<<"$out")" == *"reply rename to name this chat"* ]] && [ "$(cat "$st/track-u1")" = shop/tickets ] && [ "$(cat "$(nf "CASH-508 withdrawal")")" = shop/tickets ]'
 out=$(hook load '{"session_id":"u2","source":"clear","session_title":"CASH-508 withdrawal"}')
 ok "after /clear the same name finds the track again" '[[ "$out" == *"Active track: shop/tickets"* ]] && [ "$(cat "$st/track-u2")" = shop/tickets ]'
 hook load '{"session_id":"u3","source":"resume","session_title":"shop/research"}' >/dev/null
-ok "a title trackside set isn't taken for the user's name" '[ ! -f "$st/name-u3" ] && [ "$(cat "$st/track-u3")" = shop/research ]'
+ok "a chat titled with a track's name starts on that track" '[ "$(cat "$st/track-u3")" = shop/research ]'
 hook load '{"session_id":"u4","source":"startup","session_title":"My review"}' >/dev/null
 bash "$H/scripts/bind.sh" "$R" u4 shop/research >/dev/null
 ok "the start skill's bind keeps a named chat's name too" '[ ! -f "$st/title-u4" ] && [ "$(cat "$(nf "My review")")" = shop/research ]'
-out=$(hook bind '{"session_id":"u1","prompt":"/trackside:start off"}')
-ok "unbinding a named chat keeps its name and remembers it was unbound" '[ -z "$out" ] && [ ! -f "$st/track-u1" ] && [ "$(cat "$(nf "CASH-508 withdrawal")")" = off ]'
+out=$(bash "$H/scripts/bind.sh" "$R" u1 off)
+ok "unbinding a named chat keeps its name and remembers it was unbound" '[ "$(bound u1)" = off ] && [ "$(cat "$(nf "CASH-508 withdrawal")")" = off ]'
 out=$(hook load '{"session_id":"u5","source":"clear","session_title":"CASH-508 withdrawal"}')
-ok "so after /clear it stays unbound and isn't bound on its own" '[ ! -f "$st/track-u5" ] && [[ "$out" == *"The user unbound this chat from its track"* && "$out" != *"bind the chat to it right away"* ]]'
+ok "so after /clear it stays unbound and isn't bound on its own" '[ "$(bound u5)" = off ] && [[ "$out" == *"The user unbound this chat from its track"* && "$out" != *"bind the chat to it right away"* ]]'
 bash "$H/scripts/bind.sh" "$R" u4 off >/dev/null
-ok "the start skill's off on a named chat remembers it too" '[ ! -f "$st/track-u4" ] && [ ! -f "$st/title-u4" ] && [ "$(cat "$(nf "My review")")" = off ]'
+ok "the start skill's off on a named chat remembers it too" '[ "$(bound u4)" = off ] && [ ! -f "$st/title-u4" ] && [ "$(cat "$(nf "My review")")" = off ]'
 bash "$H/scripts/bind.sh" "$R" u4 shop/research >/dev/null
 ok "binding it again replaces that" '[ "$(cat "$(nf "My review")")" = shop/research ]'
 hook load '{"session_id":"u6","source":"startup","session_title":"PR 12"}' >/dev/null
@@ -222,22 +235,20 @@ ok "replying rename names the chat after its track" '[ "$(jq -r .hookSpecificOut
 hook bind '{"session_id":"nm0","prompt":"/trackside:start nm/one"}' >/dev/null; hook bind '{"session_id":"nm0","prompt":"go on"}' >/dev/null
 out=$(bash "$H/scripts/bind.sh" "$R" nm2 nm/one)
 ok "the next chat on the track is offered the next number, since a chat has the name, and one that declined doesn't count" '[ "$(cat "$st/rename-nm2")" = "nm/one · 2" ]'
-hook bind '{"session_id":"nm2","prompt":"ok"}' >/dev/null
 out=$(hook bind '{"session_id":"nm2","prompt":"rename"}')
 ok "and takes it on rename, remembering the track for that name" '[ "$(jq -r .hookSpecificOutput.sessionTitle <<<"$out")" = "nm/one · 2" ] && [ "$(cat "$(nf "nm/one · 2")")" = nm/one ]'
 out=$(bash "$H/scripts/bind.sh" "$R" nm3 nm/one)
 ok "a third is offered 3" '[ "$(cat "$st/rename-nm3")" = "nm/one · 3" ]'
-hook bind '{"session_id":"nm3","prompt":"ok"}' >/dev/null
 out=$(hook bind '{"session_id":"nm3","prompt":"Yes, and fix the tests"}')
-ok "any other reply keeps the chat's name, and the offer stays open" '[ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ] && [ -f "$st/rename-nm3" ]'
+ok "any other reply keeps the chat's name, and closes the offer" '[ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ] && [ ! -f "$st/rename-nm3" ]'
 out=$(bash "$H/scripts/bind.sh" "$R" nm3 nm/one)
-ok "and binding the same track again doesn't offer it again" '[ "$out" = "Bound this chat to nm/one." ]'
+ok "and binding the same track again doesn't offer it again" '[ "$(head -1 <<<"$out")" = "Bound this chat to nm/one." ] && [[ "$out" != *"reply rename"* ]]'
 out=$(hook bind '{"session_id":"nm3","prompt":"/trackside:start nm/one"}')
 ok "not even by a typed start" '[[ "$out" != *"reply rename"* ]]'
 out=$(hook end '{"session_id":"nm3","reason":"clear"}' >/dev/null; hook load '{"session_id":"nm4","source":"clear"}')
 ok "a /clear hands the track to the chat it starts, in the same process, even without a name" '[ "$(cat "$st/track-nm4" 2>/dev/null)" = nm/one ] && [[ "$out" == *"Active track: nm/one"* ]] && [ -f "$st/name-asked-nm4" ]'
 out=$(bash "$H/scripts/bind.sh" "$R" nm4 nm/one)
-ok "so the cleared chat isn't offered the name again" '[ "$out" = "Bound this chat to nm/one." ]'
+ok "so the cleared chat isn't offered the name again" '[ "$(head -1 <<<"$out")" = "Bound this chat to nm/one." ] && [[ "$out" != *"reply rename"* ]]'
 out=$(hook end '{"session_id":"nm4","reason":"clear"}' >/dev/null; printf '%s' '{"session_id":"nm5","source":"clear"}' | "$H/hooks/notice.sh")
 ok "and the user is shown its track" '[ "$(jq -r .systemMessage <<<"$out")" = "trackside: this chat is bound to nm/one." ]'
 out=$(hook end '{"session_id":"nm4","reason":"clear"}' >/dev/null; touch -t 202001010000 "$st"/cleared-*; hook load '{"session_id":"nm6","source":"clear"}')
@@ -245,25 +256,25 @@ ok "a note over a minute old applies to no chat" '[ ! -f "$st/track-nm6" ]'
 rm -f "${st:?}"/cleared-*
 out=$(hook end '{"session_id":"nm-none","reason":"clear"}' >/dev/null; ls "$st"/cleared-* 2>/dev/null)
 ok "a clear of a chat on no track leaves no note" '[ -z "$out" ]'
-printf 'nm/one\n' > "$st/track-nm7"; printf 'nm/one · 5\n' > "$st/seen-nm7"; touch "$st/name-asked-nm7"
+printf 'nm/one\n' > "$st/track-nm7"; printf 'nm/one · 5\n' > "$st/seen-nm7"; printf 'nm/one\n' > "$st/name-asked-nm7"
 out=$(bash "$H/scripts/bind.sh" "$R" nm7 nm/two)
 ok "a chat still named after the track it leaves is offered the new track's name" '[ "$(cat "$st/rename-nm7")" = nm/two ]'
-rm -f "$st/track-nm8"; printf 'nm/one · 6\n' > "$st/seen-nm8"; touch "$st/name-asked-nm8" "$st/unbound-nm8"
+printf 'off\n' > "$st/track-nm8"; printf 'nm/one · 6\n' > "$st/seen-nm8"; printf 'nm/one\n' > "$st/name-asked-nm8"
 out=$(bash "$H/scripts/bind.sh" "$R" nm8 nm/two)
-ok "so is one that was unbound in between" '[ "$(cat "$st/rename-nm8")" = nm/two ]'
-printf 'My notes\n' > "$st/seen-nm9"; touch "$st/name-asked-nm9"
+ok "so is one that was unbound in between, numbered since the chat before still has nm/two on offer" '[ "$(cat "$st/rename-nm8")" = "nm/two · 2" ]'
+printf 'My notes\n' > "$st/seen-nm9"; printf 'nm/one\n' > "$st/name-asked-nm9"
 out=$(bash "$H/scripts/bind.sh" "$R" nm9 nm/two)
-ok "but not one with a name of its own" '[ "$out" = "Bound this chat to nm/two." ]'
+ok "but not one with a name of its own" '[ "$(head -1 <<<"$out")" = "Bound this chat to nm/two." ] && [[ "$out" != *"reply rename"* ]]'
 hook bind '{"session_id":"nm7","prompt":"no thanks"}' >/dev/null; bash "$H/scripts/bind.sh" "$R" nm7 off >/dev/null
 out=$(bash "$H/scripts/bind.sh" "$R" nm7 nm/two)
-ok "a track whose name the chat declined isn't offered again" '[ "$out" = "Bound this chat to nm/two." ] && [ ! -f "$st/rename-nm7" ]'
+ok "a track whose name the chat declined isn't offered again" '[ "$(head -1 <<<"$out")" = "Bound this chat to nm/two." ] && [[ "$out" != *"reply rename"* ]] && [ ! -f "$st/rename-nm7" ]'
 hook bind '{"session_id":"nm10","prompt":"/trackside:start nm/two"}' >/dev/null
-hook bind '{"session_id":"nm10","prompt":"/trackside:start off"}' >/dev/null
+hook bind '{"session_id":"nm10","prompt":"/trackside:start off"}' >/dev/null; bash "$H/scripts/bind.sh" "$R" nm10 off >/dev/null
 out=$(hook bind '{"session_id":"nm10","prompt":"rename"}')
-ok "unbinding drops an open offer, so a later rename names nothing" '[ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ] && [ ! -f "$st/rename-nm10" ]'
+ok "the next message closes an open offer, so a later rename names nothing" '[ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ] && [ ! -f "$st/rename-nm10" ]'
 bash "$H/scripts/bind.sh" "$R" nm1 off >/dev/null
 out=$(hook load '{"session_id":"nm11","source":"fork","session_title":"nm/one"}')
-ok "a chat that took a track's name and left it keeps its forks off that track" '[ ! -f "$st/track-nm11" ] && [[ "$out" == *"The user unbound this chat"* ]]'
+ok "a chat that took a track's name and left it keeps its forks off that track" '[ "$(bound nm11)" = off ] && [[ "$out" == *"The user unbound this chat"* ]]'
 hook load '{"session_id":"nm12","source":"fork","session_title":"nm/one · 2"}' >/dev/null
 out=$(hook bind '{"session_id":"nm12","prompt":"go on","session_title":"nm/one · 2"}')
 ok "a fork of a named chat stays on its track and is offered the next number once" '[ "$(cat "$st/track-nm12")" = nm/one ] && [ "$(jq -r ".systemMessage // empty" <<<"$out")" = "trackside: reply rename to name this chat \"nm/one · 3\" (another chat has \"nm/one · 2\"). Otherwise it keeps its name." ]'
@@ -276,23 +287,45 @@ ok "nor the next number to a fork there" '[ "$(cat "$st/track-nm15")" = nm/two ]
 rm -rf "${K:?}/nm"; rm -f "${st:?}"/*-nm[0-9]* "${st:?}"/*-nm-none "$(nf "nm/one · 2")" "$(nf "nm/one · 5")" "$(nf "nm/one · 6")" "$(nf nm/one)" "$(nf nm/two)" "$(nf "Review of 12")"
 
 echo "--- the desktop app's chats"
-CLAUDE_CODE_HOST_SESSION_ID=local_t1 hook bind '{"session_id":"h1","prompt":"/trackside:start shop/tickets"}' >/dev/null
-ok "binding records the track of the desktop app chat the session belongs to" '[ "$(cat "$st/host-local_t1")" = shop/tickets ]'
+# Every hook here runs under this test's shell, so a session that "ended" runs in a subshell that has exited, the way a
+# desktop clear starts the chat's next session in a new process.
+( CLAUDE_CODE_HOST_SESSION_ID=local_t1 hook bind '{"session_id":"h1","prompt":"/trackside:start shop/tickets"}' >/dev/null )
+ok "binding records the track of the desktop app chat the session belongs to" '[ "$(cut -f1 "$st/host-local_t1")" = shop/tickets ]'
 out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t1 hook load '{"session_id":"h2","source":"startup"}')
 ok "a desktop clear, which starts a new session as startup with no title, keeps the chat on its track from the start" '[ "$(cat "$st/track-h2" 2>/dev/null)" = shop/tickets ] && [[ "$out" == *"Active track: shop/tickets"* ]]'
 out=$(printf '%s' '{"session_id":"h2","source":"startup"}' | CLAUDE_CODE_HOST_SESSION_ID=local_t1 "$H/hooks/notice.sh")
 ok "and the user is shown it" '[ "$(jq -r .systemMessage <<<"$out")" = "trackside: this chat is bound to shop/tickets." ]'
 out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t2 hook load '{"session_id":"h3","source":"startup"}')
 ok "another desktop chat isn't bound by it" '[ ! -f "$st/track-h3" ] && [[ "$out" == *"No track is bound"* ]]'
-CLAUDE_CODE_HOST_SESSION_ID=local_t1 hook bind '{"session_id":"h2","prompt":"/trackside:start off"}' >/dev/null
+CLAUDE_CODE_HOST_SESSION_ID=local_t1 bash "$H/scripts/bind.sh" "$R" h2 off >/dev/null
+( CLAUDE_CODE_HOST_SESSION_ID=local_t1 hook stop '{"session_id":"h2","stop_hook_active":false}' )
 out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t1 hook load '{"session_id":"h4","source":"startup"}')
-ok "a desktop chat the user unbound stays unbound after a clear, and isn't bound on its own" '[ ! -f "$st/track-h4" ] && [ "$(cat "$st/host-local_t1")" = off ] && [[ "$out" == *"The user unbound this chat from its track, so don'"'"'t bind it on your own"* ]]'
+ok "a desktop chat the user unbound stays unbound after a clear, and isn't bound on its own" '[ "$(bound h4)" = off ] && [ "$(cut -f1 "$st/host-local_t1")" = off ] && [[ "$out" == *"The user unbound this chat from its track, so don'"'"'t bind it on your own"* ]]'
 out=$(hook load '{"session_id":"h5","source":"startup"}')
 ok "outside the desktop app there's no such link" '[ ! -f "$st/track-h5" ]'
 printf 'shop/research\n' > "$st/track-h6"
-CLAUDE_CODE_HOST_SESSION_ID=local_t3 hook bind '{"session_id":"h6","prompt":"go on"}' >/dev/null
-ok "a desktop chat bound before the link existed gets it at its next message" '[ "$(cat "$st/host-local_t3")" = shop/research ]'
-rm -f "${st:?}"/host-local_t* "${st:?}"/track-h[0-9] "${st:?}"/unbound-h[0-9] "${st:?}"/pending-h[0-9]
+CLAUDE_CODE_HOST_SESSION_ID=local_t3 hook stop '{"session_id":"h6","stop_hook_active":false}'
+ok "a desktop chat bound before the link existed gets it at the end of its next turn" '[ "$(cut -f1 "$st/host-local_t3")" = shop/research ]'
+printf 'shop/tickets\t%s\t%s\n' "$$" "$(ps -o lstart= -p $$)" > "$st/host-local_t4"
+out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t4 hook load '{"session_id":"h7","source":"startup"}')
+ok "a claude started from inside a desktop chat doesn't take that chat's track" '[ -z "$(bound h7)" ] && [[ "$out" == *"No track is bound"* ]]'
+( CLAUDE_CODE_HOST_SESSION_ID=local_t4 hook bind '{"session_id":"h7","prompt":"/trackside:start shop/research"}' >/dev/null )
+( CLAUDE_CODE_HOST_SESSION_ID=local_t4 hook stop '{"session_id":"h7","stop_hook_active":false}' )
+ok "nor changes the chat's link when it binds elsewhere" '[ "$(cut -f1 "$st/host-local_t4")" = shop/tickets ] && [ "$(bound h7)" = shop/research ]'
+sleep 0 & gone=$!; wait "$gone"
+printf 'shop/tickets\t%s\t%s\n' "$gone" "Mon Jan  1 00:00:00 2024" > "$st/host-local_t4"
+out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t4 hook load '{"session_id":"h8","source":"startup"}')
+ok "once the session holding the link has ended, the chat's next session takes it" '[ "$(bound h8)" = shop/tickets ]'
+printf 'shop/research\t%s\t%s\n' "$$" "Mon Jan  1 00:00:00 2024" > "$st/host-local_t4"
+out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t4 hook load '{"session_id":"h9","source":"startup"}')
+ok "as it does when a later process got the holder's id, which its start time tells apart" '[ "$(bound h9)" = shop/research ]'
+rm -f "$st/host-local_t5"
+out=$( ( CLAUDE_CODE_HOST_SESSION_ID=local_t5 hook load '{"session_id":"h10","source":"startup"}' >/dev/null; cut -f1 "$st/host-local_t5"; cut -f2 "$st/host-local_t5" ) )
+ok "a desktop chat with no track still claims its link when it starts" '[ "$(head -1 <<<"$out")" = "" ] && [[ "$(sed -n 2p <<<"$out")" =~ ^[0-9]+$ ]]'
+printf '\t%s\t%s\n' "$$" "$(ps -o lstart= -p $$)" > "$st/host-local_t5"
+( CLAUDE_CODE_HOST_SESSION_ID=local_t5 hook bind '{"session_id":"h11","prompt":"/trackside:start shop/research"}' >/dev/null )
+ok "so a claude started inside it can't put a track on that link" '[ -z "$(cut -f1 "$st/host-local_t5")" ]'
+rm -f "${st:?}"/host-local_t* "${st:?}"/track-h[0-9]* "${st:?}"/unbound-h[0-9]* "${st:?}"/pending-h[0-9]*
 
 echo "--- a chat that moved to another folder"
 M=$(mktemp -d "${TMPDIR:-/tmp}/trackside-moved.XXXXXX")
@@ -308,9 +341,11 @@ out=$(printf '{"session_id":"mv2","prompt":"/trackside:start shop/tickets","cwd"
 ok "with no trackside folder at or above it, trackside stays silent" '[ "$out" = "exit=0" ] && [ ! -e "$M/.trackside" ]'
 missing=""
 for f in "$H"/skills/*/SKILL.md; do
-  grep -q "CLAUDE_PROJECT_DIR" "$f" && ! grep -q "has no \`.trackside/\` folder, which happens when a chat moves" "$f" && missing="$missing ${f#$H/}"
+  grep -q 'CLAUDE_PROJECT_DIR}/.trackside' "$f" && ! grep -q "has no \`.trackside/\` folder, which happens when a chat moves" "$f" && missing="$missing ${f#$H/}"
 done
-ok "every skill that uses the project folder says what to do when it has no .trackside/${missing:+ (missing:$missing)}" '[ -z "$missing" ]'
+ok "every skill that builds a .trackside path itself says what to do when the project folder has none${missing:+ (missing:$missing)}" '[ -z "$missing" ]'
+out=$(cd "$R/api" && bash "$H/scripts/where.sh" "$M" mv1)
+ok "the other skills get the trackside folder and the chat's track from where.sh, which finds it the same way" '[ "$out" = "Trackside folder: $(cd "$R" && pwd -P)/.trackside"$'"'"'\n'"'"'"Track: shop/tickets" ]'
 rm -f "$st/track-mv1" "$st/dirty-mv1"; rm -rf "$M"
 
 echo "--- tracking and the Stop gate"
@@ -333,61 +368,64 @@ ok "a chat that hasn't saved yet owes a save after its first working turn" 'owed
 edit s1 Edit "$K/shop/tickets/STATE.md"; edit s1 Edit "$R/api/cart.js"
 ok "(setup) saving starts this chat's own clock" '[ -f "$st/saved-s1" ] && [ -f "$st/dirty-s1" ]'
 ok "it waits while this chat saved in the last 15 minutes" '! owed s1 && [ -f "$st/dirty-s1" ]'
-ok "but leaves the note naming this chat on the track even before a save is due" '[ "$(cut -f2,3 "$st/stamp-shop@tickets.unsaved")" = "s1	-" ] && [ ! -f "$st/owed-s1" ]'
+ok "but leaves the note naming this chat on the track even before a save is due" '[ "$(cut -f2,3 "$(nd shop/tickets)/s1")" = "s1	-" ] && [ ! -f "$st/owed-s1" ]'
 ok "TRACKSIDE_SAVE_MINUTES=0 asks after every working turn" 'TRACKSIDE_SAVE_MINUTES=0 owed s1'
 mins_ago() { date -v-"$1"M +%Y%m%d%H%M 2>/dev/null || date -d "$1 minutes ago" +%Y%m%d%H%M; }
 touch -t "$(mins_ago 20)" "$st/saved-s1"
 ok "TRACKSIDE_SAVE_MINUTES moves the wait" '! TRACKSIDE_SAVE_MINUTES=30 owed s1'
 hook bind '{"session_id":"s10","prompt":"/trackside:start shop/tickets"}' >/dev/null; edit s10 Edit "$K/shop/tickets/STATE.md"
 ok "another chat saving the same track doesn't silence this one" 'owed s1'; rm -f "$st/track-s10" "$st/saved-s10"
-ok "the Stop hook adds nothing after the reply, and leaves a note on the track naming the chat" '[ -z "$(stop s1 false)" ] && [ "$(cut -f2,3 "$st/stamp-shop@tickets.unsaved")" = "s1	-" ]'
-note="$st/stamp-shop@tickets.unsaved"
+ok "the Stop hook adds nothing after the reply, and leaves a note on the track naming the chat" '[ -z "$(stop s1 false)" ] && [ "$(cut -f2,3 "$(nd shop/tickets)/s1")" = "s1	-" ]'
+note=$(nd shop/tickets)
 printf 'shop/tickets\n' > "$st/track-n6"; out=$(hook load '{"session_id":"n6","source":"startup"}')
-ok "a chat opened on the track while that one is open leaves its work to it" '[[ "$out" == *"Another chat on this track, still open, has work STATE.md doesn'"'"'t have yet"* && "$out" != *"Before your first reply"* ]] && [ ! -f "$st/gap-n6" ]'
+ok "a chat opened on the track while that one is open leaves its work to it" '[[ "$out" == *"Another chat on this track, still open, has work STATE.md doesn'"'"'t have yet"* && "$out" != *"left off"* ]] && [ ! -f "$st/gap-n6" ]'
 edit n6 Edit "$K/shop/tickets/STATE.md"
-ok "and its save leaves the note for that chat" '[ -s "$note" ]'
+ok "and its save leaves the note for that chat" 'note_has shop/tickets s1'
 out=$(hook load '{"session_id":"s1","source":"resume"}')
 ok "the chat that left the note isn't told about it at a resume; its next message asks for the save" '[[ "$out" != *"left off"* && "$out" != *"Another chat"* ]] && [ -f "$st/owed-s1" ]'
 hook end '{"session_id":"s1","reason":"clear"}'; rm -f "${st:?}"/cleared-*
-ok "once that chat ends or is cleared, the note says so" '[ "$(cut -f2,3 "$note")" = "s1	ended" ]'
+ok "once that chat ends or is cleared, the note says so" '[ "$(cut -f2,3 "$note/s1")" = "s1	ended" ]'
 out=$(hook load '{"session_id":"n7","source":"clear","session_title":"shop/tickets"}')
-ok "and the next chat on the track fills the gap" '[[ "$out" == *"The last chat on this track left off on "*" with work STATE.md doesn'"'"'t have yet. Before your first reply, update its Current and Next step"*"marking those lines [assumed], and tell the user in one line"* ]] && [ -f "$st/gap-n7" ]'
-cp "$note" "$R/note.tmp"; edit n7 Edit "$K/shop/tickets/STATE.md"
-ok "its save clears the note" '[ ! -f "$note" ] && [ ! -f "$st/gap-n7" ]'
-rm -f "$R/note.tmp"; printf '%s\t%s\t-\t%s\n' "2026-11-01 10:00" s1 "$(( $(date +%s) - 90000 ))" > "$note"; printf 'shop/tickets\n' > "$st/track-n8"
+ok "and the next chat on the track fills the gap" '[[ "$out" == *"The last chat on this track left off on "*" with edits STATE.md doesn'"'"'t have yet. Before your first reply, update its Current and Next step"*"marking those lines [assumed], and tell the user in one line"* ]] && [ -f "$st/gap-n7" ]'
+edit n7 Edit "$K/shop/tickets/STATE.md"
+ok "its save clears the note" '[ ! -e "$note" ] && [ ! -f "$st/gap-n7" ]'
+note_add shop/tickets s1 - "$(( $(date +%s) - 90000 ))"; printf 'shop/tickets\n' > "$st/track-n8"
 out=$(hook load '{"session_id":"n8","source":"startup"}')
 ok "a note an open chat left a day ago counts as left behind too" '[[ "$out" == *"The last chat on this track left off on"* ]]'
-printf '2026-10-01 10:00\n' > "$note"
+# A note from before 0.27.0 is one file for the track, read the same way.
+old="$st/stamp-shop@tickets.unsaved"
+rm -rf "$note"; printf '2026-10-01 10:00\n' > "$old"
 out=$(hook load '{"session_id":"n8","source":"startup"}')
-ok "so does a note from before notes named the chat" '[[ "$out" == *"left off on 2026-10-01 10:00 with work"* ]]'
-printf '%s\t%s\t-\n' "2026-11-01 10:00" s1 > "$note"; touch -t "$(mins_ago 1500)" "$note"
+ok "so does a note from before notes named the chat" '[[ "$out" == *"left off on 2026-10-01 10:00 with edits"* ]] && [ ! -f "$old" ]'
+rm -rf "$note"; printf '%s\t%s\t-\n' "2026-11-01 10:00" s1 > "$old"
 out=$(hook load '{"session_id":"n8","source":"startup"}')
-ok "and an open chat's note from before notes carried the time, once the file is a day old" '[[ "$out" == *"left off on 2026-11-01 10:00 with work"* ]]'
+ok "and an open chat's note from before notes carried the time" '[[ "$out" == *"left off on 2026-11-01 10:00 with edits"* ]]'
+rm -rf "$note"
 rm -f "${st:?}"/*-n8
 # Several chats on one track: each has its own line in the note.
-for c in p1 p2; do printf 'shop/tickets\n' > "$st/track-$c"; done; rm -f "$note"
+for c in p1 p2; do printf 'shop/tickets\n' > "$st/track-$c"; done; rm -rf "$note"
 edit p1 Edit "$K/shop/tickets/STATE.md"; edit p1 Edit "$R/api/cart.js"; stop p1 false >/dev/null
 edit p2 Edit "$K/shop/tickets/STATE.md"; edit p2 Edit "$R/api/cart.js"; stop p2 false >/dev/null
-ok "two chats with unsaved work each get a line in the note" '[ "$(cut -f2 "$note" | sort | tr "\n" " ")" = "p1 p2 " ]'
+ok "two chats with unsaved work each get a line in the note" '[ "$(ls "$note" | sort | tr "\n" " ")" = "p1 p2 " ]'
 edit p2 Edit "$K/shop/tickets/STATE.md"
-ok "one chat's save removes only its own line" '[ "$(cut -f2 "$note")" = p1 ]'
+ok "one chat's save removes only its own line" '[ "$(ls "$note")" = p1 ]'
 printf 'shop/tickets\n' > "$st/track-p3"; out=$(hook load '{"session_id":"p3","source":"startup"}')
 ok "so a third chat is still told the first one has unsaved work" '[[ "$out" == *"Another chat on this track, still open"* ]]'
 hook end '{"session_id":"p2","reason":"other"}' >/dev/null; edit p2 Edit "$R/api/cart.js"; hook end '{"session_id":"p2","reason":"other"}' >/dev/null
 out=$(hook load '{"session_id":"p4","source":"startup","session_title":"shop/tickets"}')
 ok "a chat seeing one ended and one open chat fills the first gap and leaves the open chat's work" '[[ "$out" == *"The last chat on this track left off"* && "$out" == *"Another chat on this track, still open"* ]] && [ -f "$st/gap-p4" ]'
 printf 'shop/tickets\n' > "$st/track-p4"; edit p4 Edit "$K/shop/tickets/STATE.md"
-ok "its save removes the ended chat's line and keeps the open one's" '[ "$(cut -f2,3 "$note")" = "p1	-" ]'
+ok "its save removes the ended chat's line and keeps the open one's" '[ "$(cat "$note"/* | cut -f2,3)" = "p1	-" ]'
 hook end '{"session_id":"p1","reason":"other"}' >/dev/null; edit p1 Edit "$R/api/cart.js"; hook end '{"session_id":"p1","reason":"other"}' >/dev/null
 out=$(hook load '{"session_id":"p1","source":"resume"}')
-ok "a chat resumed after it ended with unsaved work is asked to save, and its line is open again" '[ -f "$st/owed-p1" ] && [ "$(cut -f2,3 "$note")" = "p1	-" ] && [[ "$out" != *"left off"* ]]'
+ok "a chat resumed after it ended with unsaved work is asked to save, and its line is open again" '[ -f "$st/owed-p1" ] && [ "$(cat "$note"/* | cut -f2,3)" = "p1	-" ] && [[ "$out" != *"left off"* ]]'
 bash "$H/scripts/bind.sh" "$R" p1 off >/dev/null
-ok "unbinding a chat removes its line" '[ ! -f "$note" ] && [ -f "$st/unbound-p1" ]'
+ok "unbinding a chat removes its line" '[ ! -e "$note" ] && [ "$(bound p1)" = off ]'
 rm -f "${st:?}"/*-p[0-9]
-printf '%s\t%s\t-\n' "2026-10-26 10:00" s1 > "$note"; rm -f "$st"/*-n[678]
-rm -f "$st/dirty-n9"; printf 'shop/tickets\n' > "$st/track-n9"; cp "$note" "$R/note.tmp"
+note_add shop/tickets s1 -; rm -f "$st"/*-n[678]
+rm -f "$st/dirty-n9"; printf 'shop/tickets\n' > "$st/track-n9"
 hook end '{"session_id":"n9","reason":"other"}'
-ok "a chat that ends with nothing unsaved leaves no note" 'cmp -s "$note" "$R/note.tmp"'; rm -f "$R/note.tmp" "$st/track-n9"
+ok "a chat that ends with nothing unsaved leaves no note" '[ "$(ls "$note")" = s1 ]'; rm -f "$st/track-n9"
 printf 'shop/tickets' > "$st/title-s1"
 both=$(hook bind '{"session_id":"s1","prompt":"what about the totals?"}')
 ok "one prompt can carry the chat's new name and the reminder" '[ "$(jq -r .hookSpecificOutput.sessionTitle <<<"$both")" = shop/tickets ] && [[ "$(jq -r .hookSpecificOutput.additionalContext <<<"$both")" == *"Before you answer this message"* ]]'
@@ -502,13 +540,21 @@ out=$(printf '%s' '{"session_id":"s1","trigger":"manual"}' | "$H/hooks/compact.s
 ok "a compaction fresh didn't ask for gets no instructions from trackside" '[ -z "$out" ]'
 touch "$st/fresh-s1"
 out=$(printf '%s' '{"session_id":"s1","trigger":"manual"}' | "$H/hooks/compact.sh")
-ok "one fresh asked for gets its instructions from trackside, so the user types only /compact" '[ "$out" = "Keep only the current task; the track'"'"'s files hold the rest." ] && [ -f "$st/fresh-s1" ] && [ "$(jq -r ".hooks.PreCompact[0].hooks[0].command" "$H/hooks/hooks.json")" = "\${CLAUDE_PLUGIN_ROOT}/hooks/compact.sh" ]'
+ok "one fresh asked for gets its instructions from trackside, so the user types only /compact" '[ "$out" = "Keep only the current task; the track'"'"'s files hold the rest." ] && [ -f "$st/compacting-s1" ] && [ ! -f "$st/fresh-s1" ] && [ "$(jq -r ".hooks.PreCompact[0].hooks[0].command" "$H/hooks/hooks.json")" = "\${CLAUDE_PLUGIN_ROOT}/hooks/compact.sh" ]'
 out=$(hook load '{"session_id":"s1","source":"compact"}')
-ok "a compaction /trackside:fresh asked for starts the count over, like a clear" '[ ! -f "$st/compactions-s1" ] && [ ! -f "$st/fresh-s1" ] && [[ "$out" == *"just compacted for /trackside:fresh"* && "$out" == *"Active track: shop/tickets"* ]]'
+ok "a compaction /trackside:fresh asked for starts the count over, like a clear" '[ ! -f "$st/compactions-s1" ] && [[ "$out" == *"just compacted for /trackside:fresh"* && "$out" == *"Active track: shop/tickets"* ]]'
+out=$(printf '%s' '{"session_id":"s1","source":"compact"}' | "$H/hooks/notice.sh")
+ok "and shows the user the track, as a clear does" '[ "$(jq -r .systemMessage <<<"$out")" = "trackside: this chat is bound to shop/tickets." ]'
+hook bind '{"session_id":"s1","prompt":"go on"}' >/dev/null
+out=$(printf '%s' '{"session_id":"s1","source":"compact"}' | "$H/hooks/notice.sh")
+ok "the next message ends that, so a later compaction is an ordinary one again" '[ ! -f "$st/compacting-s1" ] && [ -z "$out" ]'
+touch "$st/fresh-s1"
+out=$(printf '%s' '{"session_id":"s1","trigger":"auto"}' | "$H/hooks/compact.sh")
+ok "an automatic compaction isn't the one fresh asked for, even within the hour" '[ -z "$out" ] && [ -f "$st/fresh-s1" ] && [ ! -f "$st/compacting-s1" ]'
 touch -t 202001010000 "$st/fresh-s1"
-out=$(hook load '{"session_id":"s1","source":"compact"}')
-ok "but not once the request is over an hour old" '[ "$(cat "$st/compactions-s1")" = 1 ] && [ ! -f "$st/fresh-s1" ]'
-ok "fresh has the user compact where it can't clear the chat, its one command pre-approved" 'grep -q "^allowed-tools: Bash(touch \"\${CLAUDE_PROJECT_DIR}/.trackside/.state/fresh-\${CLAUDE_SESSION_ID}\")" "$H/skills/fresh/SKILL.md" && grep -q "To clear this chat, type: \`/compact" "$H/skills/fresh/SKILL.md"'
+out=$(printf '%s' '{"session_id":"s1","trigger":"manual"}' | "$H/hooks/compact.sh"; hook load '{"session_id":"s1","source":"compact"}')
+ok "nor a /compact once the request is over an hour old" '[ "$(cat "$st/compactions-s1")" = 1 ] && [ ! -f "$st/fresh-s1" ] && [[ "$out" != Keep* ]]'
+ok "fresh has the user compact where it can't clear the chat, its one command pre-approved" 'grep -q "^allowed-tools: Bash(bash \"\${CLAUDE_SKILL_DIR}/../../scripts/where.sh\" \*)" "$H/skills/fresh/SKILL.md" && grep -q "where.sh\" \"\${CLAUDE_PROJECT_DIR}\" \"\${CLAUDE_SESSION_ID}\" fresh\`" "$H/skills/fresh/SKILL.md" && grep -q "To clear this chat, type: \`/compact" "$H/skills/fresh/SKILL.md"'
 out=$(hook load '{"session_id":"s1","source":"clear"}')
 ok "clear resets the count and keeps the binding" '[ ! -f "$st/compactions-s1" ] && [[ "$out" == *"Active track: shop/tickets"* ]]'
 out=$(hook load '{"session_id":"s5","source":"clear","session_title":"shop/research"}')
@@ -532,7 +578,15 @@ ok "the output is valid UTF-8" 'printf "%s" "$out" | iconv -f UTF-8 -t UTF-8 >/d
 { printf '# State: shop/tickets\n\n## Current\n'; for i in $(seq 1 400); do echo "- [assumed] a very long current line number $i that keeps going — with · marks"; done; } > "$K/shop/tickets/STATE.md"
 out=$(hook load-state '{"session_id":"s1","source":"resume"}')
 n=$(printf '%s' "$out" | wc -c | tr -d ' ')
-ok "even an oversized Current is cut under 10,000 bytes ($n)" '[ "$n" -lt 10000 ] && [[ "$out" == *"[Cut to stay under the hook output limit"* ]]'
+ok "even an oversized Current is cut short under 10,000 bytes ($n)" '[ "$n" -lt 10000 ] && [[ "$out" == *"[Cut short to stay under the hook output limit: Current. Read .trackside/shop/tickets/STATE.md for the rest of it.]"* ]]'
+cp "$K/shop/tickets/STATE.md" "$R/state-before-inbox"
+{ printf '# State: shop/tickets\n\n## Inbox\n'; for i in $(seq 1 110); do echo "- 2026-11-$((i % 28 + 1)) · shop/research · item $i: a long cross-track note that someone should fold in, with enough words"; done
+  printf '\n## Current\n- Ticket: T-9 CURRENTMARK in progress [verified]\n\n## Next step\n- NEXTMARK run the tests\n'; } > "$K/shop/tickets/STATE.md"
+out=$(hook load-state '{"session_id":"s1","source":"resume"}')
+ok "a large Inbox is cut short before Current or Next step is: they load first" '[[ "$out" == *CURRENTMARK* && "$out" == *NEXTMARK* && "$out" == *"[Cut short to stay under the hook output limit: Inbox."* ]] && [ "$(printf "%s" "$out" | wc -c)" -lt 10000 ]'
+out=$(bash "$H/scripts/audit.sh" "$R" shop/tickets start)
+ok "and the check names the section that's cut and the largest one" '[[ "$out" == *"(it would cut Inbox short); its largest section is Inbox ("* ]]'
+mv "$R/state-before-inbox" "$K/shop/tickets/STATE.md"
 ok "the cut falls at a line end, so no character is split" 'printf "%s" "$out" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1'
 printf '# Track: shop/tickets\n**Goal:** ship tickets\n%s\n**Rules for this track:**\n- the last rule\n' "$(head -c 4800 < /dev/zero | tr '\0' 'x')" > "$K/shop/tickets/CONTEXT.md"
 out=$(hook load '{"session_id":"s1","source":"resume"}')
@@ -546,7 +600,7 @@ out=$(printf '%s' '{"session_id":"cleared-n1","source":"clear","session_title":"
 ok "after /clear the user is shown the track the chat is bound to" '[ "$(jq -r .systemMessage <<<"$out")" = "trackside: this chat is bound to shop/research." ]'
 out=$(printf '%s' '{"session_id":"nobody-n2","source":"startup"}' | "$H/hooks/notice.sh")
 ok "and nothing for a chat that isn't bound" '[ -z "$out" ]'
-ok "the notice runs only when a chat starts: at startup, after /clear and in a fork, not at a resume or compaction" '[ "$(jq -r ".hooks.SessionStart[] | select(.hooks[].command | endswith(\"/notice.sh\")) | .matcher" "$H/hooks/hooks.json")" = "startup|clear|fork" ]'
+ok "the notice runs when a chat starts over: at startup, after /clear, in a fork and at a compaction, where it speaks only for fresh" '[ "$(jq -r ".hooks.SessionStart[] | select(.hooks[].command | endswith(\"/notice.sh\")) | .matcher" "$H/hooks/hooks.json")" = "startup|clear|fork|compact" ]'
 out=$(hook load-state '{"session_id":"nobody-v9","source":"startup"}')
 ok "the state hook says nothing in a chat that isn't bound" '[ -z "$out" ]'
 out=$(hook load-state '{"session_id":"cleared-v9","source":"clear","session_title":"shop/research"}')
@@ -601,11 +655,15 @@ ok "the current chat keeps its binding even if its file was old" '[ "$(cat "$st/
 
 echo "--- closing"
 printf 'x\n' > "$st/stamp-shop@research.docs"; printf 'shop/research\n' > "$st/host-local_a1"; printf 'shop/tickets\n' > "$st/host-local_a2"
+printf 'x\n' > "$st/deep-shop@research"; printf 'shop/research\n' > "$st/rename-s2"
 out=$(bash "$H/scripts/archive.sh" "$R" shop/research)
 ok "closing a track forgets the desktop chats on it, and only those" '[ ! -f "$st/host-local_a1" ] && [ "$(cat "$st/host-local_a2")" = shop/tickets ]'
 rm -f "${st:?}"/host-local_a*
 ok "closing a track moves it into the archive" '[ -f "$K/_archive/shop/research/STATE.md" ] && [ ! -e "$K/shop/research" ] && [[ "$out" == *"Moved .trackside/shop/research to .trackside/_archive/shop/research"* ]]'
-ok "both chats bound to it are unbound, others keep theirs" '[ ! -f "$st/track-s2" ] && [ ! -f "$st/track-s5" ] && [ -f "$st/track-s1" ] && [[ "$out" == *"Chats unbound: 2"* ]]'
+ok "both chats bound to it are unbound, others keep theirs" '[ ! -f "$st/track-s2" ] && [ ! -f "$st/track-s5" ] && [ -f "$st/track-s1" ] && [[ "$out" == *"Chat bindings removed: 2"* ]]'
+ok "with nothing of theirs left there: an open offer of a name, the review's record" '[ ! -f "$st/rename-s2" ] && [ ! -e "$st/deep-shop@research" ]'
+out=$(hook bind '{"session_id":"s2","prompt":"go on"}')
+ok "and each is told at its next message, so its agent writes nothing more to the old files" '[ "$(jq -r .systemMessage <<<"$out")" = "trackside: shop/research was closed, so this chat is no longer bound to a track." ] && [[ "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")" == "shop/research was closed and moved to .trackside/_archive/shop/, so this chat is no longer bound to a track. Write nothing more to its files"* ]]'
 ok "closing forgets the names remembered for it" '[ ! -f "$(nf "My review")" ]'
 ok "closing removes its source-doc stamp" '[ ! -e "$st/stamp-shop@research.docs" ]'
 ok "the index drops it and counts the archive" '! grep -q "shop/research" "$K/INDEX.md" && grep -q "Archived tracks: 1" "$K/INDEX.md"'
@@ -645,21 +703,26 @@ out=$(lp l1 "$R/l1.jsonl")
 ok "an automatic one does, read from the transcript, per model" '[ "$(cat "$st/limit-m-1")" = 970000 ] && [ -z "$out" ]'
 bnd "$R/l1.jsonl" auto 300000; tx "$R/l1.jsonl" 30000; lp l1 "$R/l1.jsonl" >/dev/null
 ok "and a smaller one, such as an idle compaction, doesn't lower it" '[ "$(cat "$st/limit-m-1")" = 970000 ]'
-tx "$R/l1.jsonl" 870000
-out=$(lp l1 "$R/l1.jsonl")
-ok "below 90% of that size, still nothing" '[ -z "$out" ]'
-tx "$R/l1.jsonl" 880000
+tx "$R/l1.jsonl" 280000
 out=$(ctx "$(lp l1 "$R/l1.jsonl")")
+ok "a chat that compacted on its own goes by its own last size, since one model runs with windows of different sizes" '[[ "$out" == "This chat'"'"'s context is about 280K tokens, 93% of the 300K at which it compacts. Offer once"* ]]'
+rm -f "$st/offered-l1"
+# A chat that hasn't compacted on its own goes by the largest size seen for its model.
+tx "$R/l1b.jsonl" 870000
+out=$(lp l1 "$R/l1b.jsonl")
+ok "below 90% of that size, still nothing" '[ -z "$out" ]'
+tx "$R/l1b.jsonl" 880000
+out=$(ctx "$(lp l1 "$R/l1b.jsonl")")
 ok "at 90% the chat is offered a fresh one, with the numbers" '[[ "$out" == "This chat'"'"'s context is about 880K tokens, 90% of the 970K at which it compacts. Offer once, in one line before the rest of your reply to this message, to clear this chat and continue the track: /trackside:fresh saves the track, then clears this chat, which reloads the track"* ]]'
 ok "as a choice, with a way to keep the chat whole" '[[ "$out" == *"/trackside:whole keeps this chat as it is"* && "$out" == *"Run neither unless the user asks."* ]]'
 ok "the offers-fresh-chat eval gives its agent this same text" 'grep -qF -- "append_system_prompt: \"$out\"" "$H/evals/offers-fresh-chat/prompt.md"'
-out=$(lp l1 "$R/l1.jsonl")
+out=$(lp l1 "$R/l1b.jsonl")
 ok "only once" '[ -z "$out" ]'
 hook load '{"session_id":"l1","source":"compact"}' >/dev/null
-tx "$R/l1.jsonl" 900000
-out=$(ctx "$(lp l1 "$R/l1.jsonl")")
+tx "$R/l1b.jsonl" 900000
+out=$(ctx "$(lp l1 "$R/l1b.jsonl")")
 ok "and again after the next compaction" '[[ "$out" == "This chat'"'"'s context is about 900K tokens, 92% of the 970K at which it compacts, and it has compacted 1 time(s). Offer once"* ]]'
-out=$(TRACKSIDE_OFFER_PERCENT=95 lp l2 "$R/l1.jsonl")
+out=$(TRACKSIDE_OFFER_PERCENT=95 lp l2 "$R/l1b.jsonl")
 ok "TRACKSIDE_OFFER_PERCENT moves the line" '[ -z "$out" ]'
 tx "$R/l2.jsonl" 190000
 out=$(ctx "$(CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 lp l2 "$R/l2.jsonl")")
@@ -669,7 +732,7 @@ out=$(CLAUDE_CODE_AUTO_COMPACT_WINDOW=50000 lp l2 "$R/l2.jsonl")
 ok "unless it's a value Claude Code ignores" '[ -z "$out" ]'
 tx "$R/l3.jsonl" 40000 m-2; echo 2 > "$st/compactions-l3"
 out=$(ctx "$(lp l3 "$R/l3.jsonl")")
-ok "a chat on a model whose size isn't known yet is offered one after COMPACT_LIMIT compactions (default 2)" '[[ "$out" == "This chat'"'"'s context is about 40K tokens, and it has compacted 2 time(s). Offer once"* ]]'
+ok "a chat on a model whose size isn't known yet is offered one after TRACKSIDE_COMPACT_LIMIT compactions (default 2)" '[[ "$out" == "This chat'"'"'s context is about 40K tokens, and it has compacted 2 time(s). Offer once"* ]]'
 tx "$R/l4.jsonl" 950000
 bash "$H/scripts/whole.sh" "$R" l4 on >/dev/null
 out=$(lp l4 "$R/l4.jsonl")
@@ -759,9 +822,9 @@ ok "TRACKSIDE_JUDGE_STEP=0 runs it once per cycle" '[ "$(runs)" = 2 ]'
 cp "$J/t1.jsonl" "$J/t.jsonl"
 raw=$(printf '{"session_id":"j1","prompt":"next","transcript_path":"%s"}' "$J/t.jsonl" | CLAUDE_PROJECT_DIR="$J" "$H/hooks/bind.sh")
 out=$(jq -r .hookSpecificOutput.additionalContext <<<"$raw")
-ok "the next prompt shows what it found, to settle before the answer" '[[ "$out" == "trackside'"'"'s context check compared"*"- The chat said \"We round discounts down to whole dollars\""*"Before you answer, settle each"* ]] && [ ! -f "$js/health-j1" ]'
+ok "the next prompt hands the agent what it found, to act on before the answer without repeating it" '[[ "$out" == "trackside'"'"'s context check compared"*"The user was just shown this list and the /trackside:fresh suggestion, so don'"'"'t repeat either. Before the rest of your reply, act on each in a line"*"- The chat said \"We round discounts down to whole dollars\""* ]] && [ ! -f "$js/health-j1" ]'
 ok "and shows the user the same findings as a warning, whatever the agent says" '[[ "$(jq -r .systemMessage <<<"$raw")" == "trackside'"'"'s context check: this chat'"'"'s recent replies disagree with app/main'"'"'s files:"$'"'"'\n'"'"'"- The chat said \"We round discounts down to whole dollars\""*"If the chat got it wrong, /trackside:fresh saves the track, then clears this chat." ]]'
-ok "and offers a fresh chat if a reply was wrong" '[[ "$out" == *"If one was, also offer once, in one line before the rest of your reply"* ]] && [ "$(cat "$js/offered-j1")" = 0 ]'
+ok "the user saw the fresh suggestion, so the agent isn't asked to make it again, and it counts as this cycle's offer" '[[ "$out" != *"Offer once"* && "$out" != *"also offer"* ]] && [ "$(cat "$js/offered-j1")" = 0 ]'
 echo 1 > "$js/compactions-j1"; jd
 ok "it runs again after a compaction" '[ "$(runs)" = 3 ]'
 rm -f "$js/judged-j1" "$js/offered-j1"
@@ -790,7 +853,7 @@ out=$(bash "$H/scripts/status.sh" "$R")
 ok "status lists the tracks still open" '[ "$out" = "- shop/tickets: [assumed] a very long current line number one that keeps going — with · marks (start: /trackside:start shop/tickets)" ]'
 O=$(mktemp -d "${TMPDIR:-/tmp}/trackside-none.XXXXXX")
 out=$(cd "$O" && bash "$H/scripts/status.sh" "$R/api"); rm -rf "$O"
-ok "status says when a folder has no trackside folder" '[[ "$out" == *"No trackside folder at $R/api/.trackside"* ]]'
+ok "status says when a folder has no trackside folder" '[[ "$out" == *"No trackside folder at $(cd "$R" && pwd -P)/api/.trackside"* ]]'
 out=$(bash "$H/scripts/freshness.sh" "$R" shop/research)
 ok "freshness says when there's no stamp" '[[ "$out" == *"No git stamp yet"* ]]'
 
@@ -799,7 +862,7 @@ errs=$( { for i in 1 2 3 4 5 6 7 8; do bash "$H/scripts/index.sh" "$R" & done; w
 ok "parallel index runs don't collide or leave temp files" '[ -z "$errs" ] && [ -z "$(ls "$K"/INDEX.md.* "$st"/INDEX.* 2>/dev/null)" ] && grep -q "shop/tickets" "$K/INDEX.md"'
 F=$(mktemp -d "${TMPDIR:-/tmp}/trackside-fresh.XXXXXX"); mkdir -p "$F/.trackside"
 bash "$H/scripts/index.sh" "$F"
-ok "the index's temp files go to a git-ignored .state/, even on a fresh trackside folder" '[ "$(cat "$F/.trackside/.state/.gitignore")" = "*" ] && grep -q "mktemp \"\$keep/.state/" "$H/scripts/index.sh"'
+ok "the index's temp files go to a git-ignored .state/, even on a fresh trackside folder" '[ "$(cat "$F/.trackside/.state/.gitignore")" = "*" ] && grep -q "mktemp \"\$(state_tmp \"\$keep\")/" "$H/scripts/index.sh"'
 rm -rf "$F"
 T=$(mktemp -d "${TMPDIR:-/tmp}/trackside-big.XXXXXX"); q "$T" init -b main; q "$T" -c user.name=t -c user.email=t@example.com commit --allow-empty -m s
 dd if=/dev/zero of="$T/big.bin" bs=1048576 count=300 2>/dev/null
@@ -825,19 +888,25 @@ q "$W/.claude/worktrees/w1" -c user.name=t -c user.email=t@example.com commit --
 out=$(wt load "{\"session_id\":\"w\",\"source\":\"resume\",\"cwd\":\"$W/.claude/worktrees/w1\"}")
 ok "and checked there at the next start" '[[ "$out" == *". in worktree w1 (worktree-w1): 1 new commit(s)"* && "$out" == *"worktree work"* ]]'
 ok "the agent is told the chat can read the track but not save it" '[[ "$out" == *"can read the track but can'"'"'t update STATE.md"* ]]'
-out=$(wt load '{"session_id":"w","source":"resume"}')
+# Whether a session works in a worktree is settled when it starts, so the main checkout's chat here is another session.
+printf 'app/main\n' > "$W/.trackside/.state/track-wm"
+out=$(wt load '{"session_id":"wm","source":"startup"}')
 ok "a main-checkout chat isn't told that" '[[ "$out" != *"can read the track"* ]]'
 wt track "{\"session_id\":\"w\",\"cwd\":\"$W/.claude/worktrees/w1\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$W/.claude/worktrees/w1/app.js\"}}"
 touch -t "$(mins_ago 20)" "$W/.trackside/.state/saved-w"
 wt stop "{\"session_id\":\"w\",\"stop_hook_active\":false,\"cwd\":\"$W/.claude/worktrees/w1\"}" >/dev/null
 ok "a worktree session isn't asked to save what it can't" '[ -f "$W/.trackside/.state/dirty-w" ] && [ ! -f "$W/.trackside/.state/owed-w" ]'
-wt stop '{"session_id":"w","stop_hook_active":false}' >/dev/null
-ok "the same chat state in the main checkout is asked" '[ -f "$W/.trackside/.state/owed-w" ]'
+touch "$W/.trackside/.state/dirty-wm"; touch -t "$(mins_ago 20)" "$W/.trackside/.state/saved-wm"
+wt stop '{"session_id":"wm","stop_hook_active":false}' >/dev/null
+ok "the same chat state in the main checkout is asked" '[ -f "$W/.trackside/.state/owed-wm" ]'
+rm -f "$W/.trackside/.state/owed-wm"
+wt stop "{\"session_id\":\"wm\",\"stop_hook_active\":false,\"cwd\":\"$W/.claude/worktrees/w1\"}" >/dev/null
+ok "and still is after it cd's into a worktree, say to run its tests there" '[ -f "$W/.trackside/.state/owed-wm" ]'
 echo 970000 > "$W/.trackside/.state/limit-m-1"; tx "$W/w.jsonl" 950000
 out=$(wt bind "{\"session_id\":\"w\",\"prompt\":\"next\",\"cwd\":\"$W/.claude/worktrees/w1\",\"transcript_path\":\"$W/w.jsonl\"}")
 ok "a worktree session isn't offered a fresh chat it couldn't save for" '[[ "$out" != *"Offer once"* ]]'
-out=$(wt bind "{\"session_id\":\"w\",\"prompt\":\"next\",\"transcript_path\":\"$W/w.jsonl\"}")
-ok "the same chat in the main checkout is" '[[ "$out" == *"Offer once"* ]]'
+out=$(wt bind "{\"session_id\":\"wm\",\"prompt\":\"next\",\"transcript_path\":\"$W/w.jsonl\"}")
+ok "a chat in the main checkout is" '[[ "$out" == *"Offer once"* ]]'
 rm -rf "$W"
 
 echo "--- a trackside folder inside the project's repo"
@@ -911,15 +980,17 @@ printf 'shop is a plain word here; .trackside/shop/FEATURE.md\n' >> "$NK/shop/FE
 mkdir -p "$NK/_archive/shop/old"; printf 'from shop/tickets\n' > "$NK/_archive/shop/old/STATE.md"
 printf 'shop/tickets\n' > "$NS/track-n1"; printf 'shop/tickets\n' > "$NS/seen-n1"; printf 'shop/tickets\n' > "$NS/track-n2"; printf 'shop/research\n' > "$NS/track-n3"
 printf 'x\n' > "$NS/stamp-shop@tickets"; printf 'x\n' > "$NS/stamp-shop@tickets.docs"; printf '1 2 x\n' > "$NS/deep-shop@tickets"
-printf 'shop/tickets\n' > "$NS/host-local_n1"
+printf 'shop/tickets\n' > "$NS/host-local_n1"; printf 'shop/tickets\t123\tMon Jan  1 00:00:00 2024\n' > "$NS/host-local_n2"
 printf 'shop/tickets\n' > "$NS/track-n4"; printf 'Review chat\n' > "$NS/name-n4"; printf 'Review chat\n' > "$NS/seen-n4"
 printf 'shop/tickets\n' > "$NS/track-n5"; printf 'shop/tickets · 2\n' | tee "$NS/name-n5" > "$NS/seen-n5"
 NF=$(. "$H/scripts/common.sh"; name_file "$NK" "Review chat"); printf 'shop/tickets\n' > "$NF"
+printf 'shop/tickets\n' > "$NS/track-n6"; printf 'shop/tickets\n' > "$NS/name-asked-n6"; printf 'shop/tickets · 3\n' > "$NS/rename-n6"
 out=$(bash "$H/scripts/rename.sh" "$N" shop/tickets build)
+ok "an open offer of the old name, and the record of what the chat was offered, follow the track" '[ "$(cat "$NS/rename-n6")" = "shop/build · 3" ] && [ "$(cat "$NS/name-asked-n6")" = shop/build ]'
 ok "renaming a track moves its folder and updates its headers" '[ -f "$NK/shop/build/STATE.md" ] && [ ! -e "$NK/shop/tickets" ] && head -1 "$NK/shop/build/STATE.md" | grep -qx "# State: shop/build" && head -1 "$NK/shop/build/CONTEXT.md" | grep -qx "# Track: shop/build"'
 ok "its chats stay bound and get the new name at their next message" '[ "$(cat "$NS/track-n1")" = shop/build ] && [ "$(cat "$NS/track-n2")" = shop/build ] && [ "$(cat "$NS/title-n1")" = shop/build ] && [ ! -f "$NS/title-n2" ] && [ "$(cat "$NS/track-n3")" = shop/research ] && [ ! -f "$NS/title-n3" ] && [[ "$out" == *"renamed at their next message: 2"* ]]'
-ok "a chat the user named stays bound, keeps its name, and its remembered track follows" '[ "$(cat "$NS/track-n4")" = shop/build ] && [ ! -f "$NS/title-n4" ] && [ "$(cat "$NF")" = shop/build ] && [[ "$out" == *"Chats kept bound: 4, renamed at their next message: 2"* ]]'
-ok "a desktop chat on it follows it" '[ "$(cat "$NS/host-local_n1")" = shop/build ]'
+ok "a chat the user named stays bound, keeps its name, and its remembered track follows" '[ "$(cat "$NS/track-n4")" = shop/build ] && [ ! -f "$NS/title-n4" ] && [ "$(cat "$NF")" = shop/build ] && [[ "$out" == *"Chats kept bound: 5, renamed at their next message: 2"* ]]'
+ok "a desktop chat on it follows it, keeping the session that holds its link" '[ "$(cat "$NS/host-local_n1")" = shop/build ] && [ "$(cat "$NS/host-local_n2")" = "shop/build	123	Mon Jan  1 00:00:00 2024" ]'
 ok "a numbered name trackside offered follows the track and keeps its number" '[ "$(cat "$NS/title-n5")" = "shop/build · 2" ]'
 ok "its stamps and deep-review record follow it" '[ -f "$NS/stamp-shop@build" ] && [ ! -e "$NS/stamp-shop@tickets" ] && [ -f "$NS/stamp-shop@build.docs" ] && [ ! -e "$NS/stamp-shop@tickets.docs" ] && [ -f "$NS/deep-shop@build" ] && [ ! -e "$NS/deep-shop@tickets" ]'
 ok "its stamp follows it" '[ -f "$NS/stamp-shop@build" ] && [ ! -e "$NS/stamp-shop@tickets" ]'
@@ -927,7 +998,10 @@ ok "the index lists the new name" 'grep -q "| shop/build |" "$NK/INDEX.md" && ! 
 ok "every reference to it in the trackside folder is updated" 'grep -q "from shop/build · see .trackside/shop/build/NOTES.md" "$NK/shop/research/STATE.md" && grep -q "^- shop/build,shop/build; shop/ticketsx and api/shop/tickets stay" "$NK/shop/research/STATE.md" && [[ "$out" == *"Files updated to the new name: 3"* ]]'
 ok "but not in the archive" 'grep -qx "from shop/tickets" "$NK/_archive/shop/old/STATE.md"'
 out=$(printf '{"session_id":"n1","prompt":"carry on"}' | CLAUDE_PROJECT_DIR="$N" "$H/hooks/bind.sh")
-ok "the bind hook renames that chat at its next message, and says so" '[ "$(jq -r .hookSpecificOutput.sessionTitle <<<"$out")" = shop/build ] && [ "$(jq -r .systemMessage <<<"$out")" = "trackside: this chat'"'"'s name follows its track'"'"'s new name: \"shop/build\"." ] && [ ! -f "$NS/title-n1" ]'
+ok "the bind hook renames that chat at its next message, and says so" '[ "$(jq -r .hookSpecificOutput.sessionTitle <<<"$out")" = shop/build ] && [ "$(jq -r .systemMessage <<<"$out")" = "trackside: this chat'"'"'s track was renamed from shop/tickets to shop/build."$'"'"'\n'"'"'"trackside: this chat'"'"'s name follows its track'"'"'s new name: \"shop/build\"." ] && [ ! -f "$NS/title-n1" ]'
+ok "and tells the agent where the track's files are now" '[[ "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")" == *"shop/tickets was renamed to shop/build; its files are now in .trackside/shop/build/. Use that path from now on."* ]]'
+out=$(printf '{"session_id":"n2","prompt":"carry on"}' | CLAUDE_PROJECT_DIR="$N" "$H/hooks/bind.sh")
+ok "every other chat on it is told too, keeping its name" '[ "$(jq -r .systemMessage <<<"$out")" = "trackside: this chat'"'"'s track was renamed from shop/tickets to shop/build." ] && [ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ]'
 out=$(bash "$H/scripts/rename.sh" "$N" shop store)
 ok "renaming a feature moves it and every binding and stamp under it" '[ -f "$NK/store/build/STATE.md" ] && [ ! -e "$NK/shop" ] && [ "$(cat "$NS/track-n2")" = store/build ] && [ "$(cat "$NS/track-n3")" = store/research ] && [ -f "$NS/stamp-store@build" ] && [ -f "$NS/stamp-store@build.docs" ] && head -1 "$NK/store/FEATURE.md" | grep -qx "# Feature: store" && head -1 "$NK/store/DECISIONS.md" | grep -qx "# Decisions: store" && head -1 "$NK/store/research/STATE.md" | grep -qx "# State: store/research"'
 ok "and updates its tracks' full names and paths, not the feature's name as a word" 'grep -q "from store/build · see .trackside/store/build/NOTES.md" "$NK/store/research/STATE.md" && grep -qx "shop is a plain word here; .trackside/store/FEATURE.md" "$NK/store/FEATURE.md"'
@@ -952,7 +1026,7 @@ dup="- 2026-10-01 · T-1 · abc123 · this exact line is long enough to count as
 { printf '# Notes: app/main\n%s\n' "$dup"; head -c 16000 < /dev/zero | tr '\0' 'n'; printf '\n'; } > "$AK/app/main/NOTES.md"
 printf '# Track: app/main\n\n**Read on start:**\n- `NOTES.md`\n- `docs/missing.md`\n\n**Rules for this track:**\n- <anything specific to this line of work>\n' > "$AK/app/main/CONTEXT.md"
 out=$(au start)
-ok "it flags a STATE.md only when the reload would leave part of it out, and names what" '[[ "$out" == *"STATE.md is "*" bytes, more than the reload loads whole (it would leave out Gotchas): move the oldest Done-log lines"* ]]'
+ok "it flags a STATE.md only when the reload would leave part of it out, and names what and its largest section" '[[ "$out" == *"STATE.md is "*" bytes, more than the reload loads whole (it would leave out Gotchas); its largest section is Gotchas ("*" bytes): move older lines of its largest sections to NOTES.md"* ]]'
 ok "an empty Next step" '[[ "$out" == *"Next step is empty"* ]]'
 ok "unmarked Current lines" '[[ "$out" == *"1 Current line(s) are not marked"* ]]'
 ok "tickets without an acceptance check" '[[ "$out" == *"1 open ticket(s) in STATE.md have no acceptance check"* ]]'
@@ -968,7 +1042,13 @@ sed 's/^## Next step$/## Next step\n- run npm test/' "$AK/app/main/STATE.md" > "
 out=$(au save);                                        ok "(setup) the fixed issue is dropped" '[ -z "$out" ] && ! grep -qx next-step "$AS/audit-app@main.told"'
 sed '/^- run npm test$/d' "$AK/app/main/STATE.md" > "$A/s" && mv "$A/s" "$AK/app/main/STATE.md"
 out=$(au save);                                        ok "an issue that comes back is reported again, alone" '[ "$out" = "- Next step is empty: write one concrete action (the file and function to touch, or the command to run)." ]'
-out=$(au start);                                       ok "a chat start reports every open issue again" '[ "$(printf "%s\n" "$out" | wc -l | tr -d " ")" = 9 ]'
+out=$(au start)
+ok "a chat start reports again the issues a chat fixes itself, but not the ones for the user it already raised" '[ "$(printf "%s\n" "$out" | wc -l | tr -d " ")" = 6 ] && [[ "$out" != *"Inbox item(s)"* && "$out" != *"acceptance check"* && "$out" != *"Read at every start"* ]]'
+sed 's|^## Inbox$|## Inbox\n- 2020-02-02 · app/other · more old news|' "$AK/app/main/STATE.md" > "$A/s" && mv "$A/s" "$AK/app/main/STATE.md"
+out=$(au start);                                       ok "until one of those changes" '[[ "$out" == *"2 Inbox item(s) are older than two weeks"* ]]'
+sed 's|^- 2020-02-02 · app/other · more old news$|- 2020-02-02 · app/other · more old news · until 2099-01-01|' "$AK/app/main/STATE.md" > "$A/s" && mv "$A/s" "$AK/app/main/STATE.md"
+out=$(au start);                                       ok "an Inbox line the user put off until a date waits until then, so only the other old line is raised" '[[ "$out" == *"1 Inbox item(s) are older than two weeks"* ]] && [ "$(cut -f1 "$AS/audit-app@main.raised" | tr "\n" " ")" = "acceptance big-read inbox-stale " ]'
+sed '/more old news/d' "$AK/app/main/STATE.md" > "$A/s" && mv "$A/s" "$AK/app/main/STATE.md"
 out=$(au due);                                         ok "a track never reviewed with notes over 10 KB is due" '[ "$out" = due ] && [ -f "$AS/deep-app@main.started" ] && [ ! -f "$AS/deep-app@main" ]'
 out=$(au due);                                         ok "a review started in the last hour isn't started again" '[ -z "$out" ]'
 touch -t "$(date -v-2H +%Y%m%d%H%M 2>/dev/null || date -d '2 hours ago' +%Y%m%d%H%M)" "$AS/deep-app@main.started"
@@ -1007,11 +1087,15 @@ ok "a chat start lists the open issues for the agent" '[[ "$out" == *"trackside'
 out=$(printf '{"session_id":"a2","source":"resume"}' | CLAUDE_PROJECT_DIR="$A" "$H/hooks/load.sh")
 ok "and says nothing for a clean track" '[[ "$out" != *"trackside'"'"'s check"* ]]'
 rm -f "$AS"/deep-app@main*
-err=$(printf '{"session_id":"a1","source":"resume"}' | CLAUDE_PROJECT_DIR="$A" "$H/hooks/load.sh" 2>&1 >/dev/null); rm -f "$AS"/deep-app@main.started
+for src in resume compact; do
+  out=$(printf '{"session_id":"a1","source":"%s"}' "$src" | CLAUDE_PROJECT_DIR="$A" "$H/hooks/load.sh")
+  ok "a $src never starts the review, so its questions don't land mid-task" '[[ "$out" != *"periodic review"* ]] && [ ! -f "$AS/deep-app@main.started" ]'
+done
+err=$(printf '{"session_id":"a1","source":"startup"}' | CLAUDE_PROJECT_DIR="$A" "$H/hooks/load.sh" 2>&1 >/dev/null); rm -f "$AS"/deep-app@main.started
 ok "a chat start on a due track writes nothing to stderr" '[ -z "$err" ]'
-out=$(printf '{"session_id":"a1","source":"resume"}' | CLAUDE_PROJECT_DIR="$A" "$H/hooks/load.sh")
-ok "a chat start on a due track asks the agent to start the review" '[[ "$out" == *"periodic review of this track is due. Start the trackside audit skill for app/main now"* ]]'
-out=$(printf '{"session_id":"a1","source":"resume"}' | CLAUDE_PROJECT_DIR="$A" "$H/hooks/load.sh")
+out=$(printf '{"session_id":"a1","source":"startup"}' | CLAUDE_PROJECT_DIR="$A" "$H/hooks/load.sh")
+ok "a chat start on a due track asks the agent to start the review, and says how to handle what comes back" '[[ "$out" == *"periodic review of this track is due. Start the trackside audit skill for app/main now"*"When its list comes back, apply the lossless items"*"never by pointing to the file"* ]]'
+out=$(printf '{"session_id":"a1","source":"startup"}' | CLAUDE_PROJECT_DIR="$A" "$H/hooks/load.sh")
 ok "but not again while it runs" '[[ "$out" != *"periodic review"* ]]'
 printf '{"session_id":"a1","tool_name":"Write","tool_input":{"file_path":"%s"}}' "$AK/app/main/review-2026-10-23.md" | CLAUDE_PROJECT_DIR="$A" "$H/hooks/track.sh"
 ok "writing the review file marks the review as handled" '[ -f "$AS/deep-app@main" ] && [ ! -f "$AS/deep-app@main.started" ] && [ ! -f "$AS/dirty-a1" ]'
@@ -1034,13 +1118,15 @@ before=$(head -1 "$G2/.trackside/.state/audit-app@main"); PATH="$D:$PATH" bash "
 ok "a new day rescans an unchanged track, since the Inbox check depends on the date" '[ "$before" != "$after" ]'
 rm -rf "$G2" "$D"
 ok "skills that run trackside's scripts say to run them exactly as written" '[ -z "$(grep -L "Run each command below exactly as written" "$H"/skills/{start,save,done,close,list,current,rename}/SKILL.md)" ]'
-ok "the start skill runs the check right after binding" 'grep -q "audit.sh\" \"\${CLAUDE_PROJECT_DIR}\" \"<feature>/<track>\" start" "$H/skills/start/SKILL.md"'
+ok "binding prints the check, as every way onto a track does" 'grep -q "reload_head \"\$keep\" \"\$sid\" \"\$target\"" "$H/scripts/bind.sh" && grep -q "audit.sh\" \"\$root\" \"\$b\" start" "$H/scripts/common.sh"'
 rm -rf "$A"
 ok "the deep review runs in a separate, read-only context on Sonnet" 'grep -qx "context: fork" "$H/skills/audit/SKILL.md" && grep -qx "agent: trackside:auditor" "$H/skills/audit/SKILL.md" && grep -qx "model: sonnet" "$H/agents/auditor.md" && grep -qx "tools: Read, Grep, Glob" "$H/agents/auditor.md"'
-ok "a chat start or a fresh binding starts the review when it's due" 'grep -q "periodic review of this track is due" "$H/hooks/load.sh" && grep -q "audit.sh\" \"\${CLAUDE_PROJECT_DIR}\" \"<feature>/<track>\" due" "$H/skills/start/SKILL.md"'
+ok "a chat start or a fresh binding starts the review when it's due" 'grep -q "periodic review of this track is due" "$H/scripts/common.sh" && grep -q "startup|clear|bind)" "$H/scripts/common.sh"'
 ok "save and done no longer start it" '[ -z "$(grep -l "audit.sh.*due" "$H"/skills/{save,done}/SKILL.md)" ]'
-ok "the handled result goes to a review file, with an Inbox pointer when it has items" '[ "$(grep -l "Nothing needs the user" "$H/hooks/load.sh" "$H/skills/start/SKILL.md" "$H/skills/audit/SKILL.md" | wc -l | tr -d " ")" = 3 ]'
-ok "the start-of-chat text has no backticks, which bash would run as commands" '! grep -q "add \".*\`" "$H/hooks/load.sh"'
+ok "the handled result goes to a review file, with an Inbox pointer when it has items, in the reload's text and the review's own Next line alike" '[ "$(cd "$H" && grep -rl "Nothing needs the user" hooks scripts skills | sort | tr "\n" " ")" = "scripts/common.sh skills/audit/SKILL.md " ]'
+au=$(sed -n "s/^.*Next: apply the lossless items/apply the lossless items/p" "$H/skills/audit/SKILL.md" | tr -d "\`")
+ok "and the two say the same" 'grep -qF -- "When its list comes back, $(printf "%s" "$au" | sed "s/\"/\\\\\"/g")" "$H/scripts/common.sh"'
+ok "the start-of-chat text has no backticks, which bash would run as commands" '! grep -q "add \".*\`" "$H/hooks/load.sh" && ! grep -q "_emit_add \".*\`" "$H/scripts/common.sh"'
 
 echo "--- source docs"
 D=$(mktemp -d "${TMPDIR:-/tmp}/trackside-docs.XXXXXX"); DK="$D/.trackside"; DS="$DK/.state"; DD="$DS/stamp-pay@main.docs"
@@ -1194,7 +1280,7 @@ xh bind '{"session_id":"x3","prompt":"/trackside:start off"}' >/dev/null
 out=$(bash "$H/scripts/bind.sh" "$X" x3 off)
 ok "a typed /trackside:start off still tells the user their work wasn't saved" '[ "$out" = "Unbound this chat from solo/one. Its work since the last save wasn'"'"'t saved there." ] && [ ! -f "$XS/off-x3" ]'
 out=$(xh bind '{"session_id":"x4","prompt":"/trackside:start solo/one","session_title":"my-review"}')
-ok "a chat renamed after it started keeps its name when it binds" '[ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ] && [ "$(cat "$XS/name-x4")" = my-review ] && [ "$(cat "$XS/track-x4")" = solo/one ] && [ "$(cat "$(. "$H/scripts/common.sh"; name_file "$XK" my-review)")" = solo/one ]'
+ok "a chat renamed after it started keeps its name when it binds" '[ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ] && [ "$(cat "$XS/seen-x4")" = my-review ] && [ "$(cat "$XS/track-x4")" = solo/one ] && [ "$(cat "$(. "$H/scripts/common.sh"; name_file "$XK" my-review)")" = solo/one ]'
 
 printf 'solo/one\n' > "$XS/track-x5"
 out=$(xh track "{\"session_id\":\"x5\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$X/api/a.js\"}}")
@@ -1266,6 +1352,131 @@ hook track '{"session_id":"hc","tool_name":"Agent","tool_input":{"subagent_type"
 ok "asking it isn't counted as research" '[ ! -f "$st/dirty-hc" ]'
 rm -f "$st"/*-hc
 
+echo "--- regressions from the 2026-11-30 audit"
+Y=$(mktemp -d "${TMPDIR:-/tmp}/trackside-audit3.XXXXXX"); YK="$Y/.trackside"; YS="$YK/.state"
+mkdir -p "$YK/f/a" "$YK/f/b" "$YS"; printf '*\n' > "$YS/.gitignore"
+for r in api docs; do mkdir -p "$Y/$r"; q "$Y/$r" init -b main; q "$Y/$r" commit --allow-empty -m start; done
+printf '# Feature: f\n\n**Repos:** api, docs (the local dev docs, kept apart)\n' > "$YK/f/FEATURE.md"
+for t in a b; do printf '# Track: f/%s\n**Goal:** g\n' "$t" > "$YK/f/$t/CONTEXT.md"; state "f/$t" "x [verified]" "y" > "$YK/f/$t/STATE.md"; done
+yh() { printf '%s' "$2" | CLAUDE_PROJECT_DIR="$Y" "$H/hooks/$1.sh"; [ "$1" != load ] || printf '%s' "$2" | CLAUDE_PROJECT_DIR="$Y" "$H/hooks/load-state.sh"; }
+ye() { yh track "{\"session_id\":\"$1\",\"tool_name\":\"${3:-Edit}\",\"tool_input\":{\"file_path\":\"$2\"}}" >/dev/null; }
+out=$(. "$H/scripts/common.sh"; repos_of "$YK/f/FEATURE.md" | tr '\n' ' ')
+ok "a Repos entry is its first word, so a note after it isn't part of the folder" '[ "$out" = "api docs " ]'
+printf '# F\n\n**Repos:** none\n' > "$Y/none.md"; printf '# F\n\n**Repos:** -\n' > "$Y/dash.md"
+out=$(. "$H/scripts/common.sh"; repos_of "$Y/none.md"; repos_of "$Y/dash.md")
+ok "and none or - means the feature has no repos" '[ -z "$out" ]'
+printf 'f/a\n' > "$YS/track-y1"; ye y1 "$YK/f/a/STATE.md"
+ok "so a save stamps an annotated repo too" '[ "$(cut -f1 "$YS/stamp-f@a" | tr "\n" " ")" = "api docs " ]'
+
+# Paths in another spelling of the same folder still match.
+printf 'f/a\n' > "$YS/track-y2"; touch "$YS/dirty-y2"
+printf '{"session_id":"y2","tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$YK/f/a/STATE.md" | CLAUDE_PROJECT_DIR="$Y/" "$H/hooks/track.sh" >/dev/null
+ok "a save counts when the project folder is named with a trailing slash" '[ -f "$YS/saved-y2" ] && [ ! -f "$YS/dirty-y2" ]'
+ln -s "$Y" "$Y-link"; touch "$YS/dirty-y2"; rm -f "$YS/saved-y2"
+printf '{"session_id":"y2","tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$Y-link/.trackside/f/a/STATE.md" | CLAUDE_PROJECT_DIR="$Y" "$H/hooks/track.sh" >/dev/null
+ok "or the file through a symlink to it" '[ -f "$YS/saved-y2" ] && [ ! -f "$YS/dirty-y2" ]'
+rm -f "$Y-link"
+
+# What a chat is told doesn't depend on how it got onto the track.
+printf 'f/a\n' > "$YS/track-y3"; ye y3 "$Y/api/x.js"; yh stop '{"session_id":"y3","stop_hook_active":false}' >/dev/null; yh end '{"session_id":"y3","reason":"other"}' >/dev/null
+out=$(cd "$Y" && bash "$H/scripts/bind.sh" "$Y" y4 f/a)
+ok "a chat the start skill binds is told about the gap a chat that ended left, like one that starts on the track" '[[ "$out" == *"The last chat on this track left off on"*"with edits"* ]] && [ -f "$YS/gap-y4" ]'
+ye y4 "$YK/f/a/STATE.md"
+ok "and its save clears that gap, so the next chat isn't asked to fill it again" '[ ! -e "$YS/unsaved-f@a" ]'
+printf 'f/b\n' > "$YS/track-y5"; ye y5 "$Y/api/x.js"; yh stop '{"session_id":"y5","stop_hook_active":false}' >/dev/null
+out=$(cd "$Y" && bash "$H/scripts/bind.sh" "$Y" y6 f/b)
+ok "nor told about another chat's open work only when it starts on the track" '[[ "$out" == *"Another chat on this track, still open"* ]]'
+
+# Research leaves nothing in the code to rebuild it from.
+printf 'f/a\n' > "$YS/track-y7"; yh track '{"session_id":"y7","tool_name":"WebSearch","tool_input":{}}' >/dev/null
+yh stop '{"session_id":"y7","stop_hook_active":false}' >/dev/null; yh end '{"session_id":"y7","reason":"clear"}' >/dev/null
+out=$(yh load '{"session_id":"y8","source":"startup","session_title":"f/a"}')
+ok "a gap that is only research isn't filled in from the code; the user is told it wasn't saved" '[[ "$out" == *"also did research after its last save"*"Don'"'"'t fill it in: tell the user in one line that the research the last chat did before"* && "$out" != *"with edits"* ]]'
+rm -rf "$YS/unsaved-f@a"; rm -f "$YS"/*-y8
+
+# Inbox lines another chat adds reach a chat that's already working.
+printf 'f/b\n' > "$YS/track-y9"; yh load '{"session_id":"y9","source":"startup"}' >/dev/null
+out=$(yh bind '{"session_id":"y9","prompt":"go on"}')
+ok "with nothing new in the Inbox, the prompt hook adds nothing" '[[ "$out" != *"Inbox"* ]]'
+sleep 1; sed 's|^## Inbox$|## Inbox\n- 2026-11-30 · f/a · prices are fixed in cents · affects T-2|' "$YK/f/b/STATE.md" > "$Y/s" && mv "$Y/s" "$YK/f/b/STATE.md"
+out=$(yh bind '{"session_id":"y9","prompt":"draft the totals"}')
+ok "a line another chat adds reaches it at its next message" '[[ "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")" == "New in f/b'"'"'s Inbox since this chat last read it:"$'"'"'\n'"'"'"- 2026-11-30 · f/a · prices are fixed in cents · affects T-2"* ]]'
+out=$(yh bind '{"session_id":"y9","prompt":"and the rest"}')
+ok "once" '[[ "$out" != *"New in f/b"* ]]'
+ye y9 "$YK/f/b/STATE.md"; out=$(yh bind '{"session_id":"y9","prompt":"next"}')
+ok "and a chat's own save doesn't count as new lines" '[[ "$out" != *"New in f/b"* ]]'
+
+# A binding whose track was removed by hand.
+mkdir -p "$YK/f/c"; state f/c "x" "y" > "$YK/f/c/STATE.md"; printf 'f/c\n' > "$YS/track-y10"
+ye y10 "$Y/api/x.js"; rm -rf "${YK:?}/f/c"
+touch "$YS/owed-y10"; out=$(yh bind '{"session_id":"y10","prompt":"go on"}')
+ok "a chat whose track folder is gone isn't asked to save to it" '[[ "$out" != *"isn'"'"'t in"* ]]'
+out=$(cd "$Y" && bash "$H/scripts/bind.sh" "$Y" y10 f/a)
+ok "and can bind to another track" '[ "$(head -1 <<<"$out")" = "Bound this chat to f/a." ]'
+
+# trackside's own commits of its folder skip the user's signing and commit hooks.
+q "$YK" init -b main; q "$YK" add -A; q "$YK" commit -m start
+printf '#!/bin/sh\nexit 1\n' > "$Y/no-sign"; chmod +x "$Y/no-sign"
+mkdir -p "$Y/hooks"; printf '#!/bin/sh\nexit 1\n' > "$Y/hooks/pre-commit"; chmod +x "$Y/hooks/pre-commit"
+printf '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = %s\n[core]\n\thooksPath = %s\n' "$Y/no-sign" "$Y/hooks" > "$Y/gitconfig"
+printf -- '- a change\n' >> "$YK/f/a/NOTES.md"
+printf '{"session_id":"y4","stop_hook_active":false}' | GIT_CONFIG_GLOBAL="$Y/gitconfig" CLAUDE_PROJECT_DIR="$Y" "$H/hooks/stop.sh"
+ok "the Stop hook's commit goes through with signing on and a failing commit hook" '[ -z "$(git -C "$YK" status --porcelain)" ] && [ "$(git -C "$YK" log -1 --format=%s)" = "save: f/a" ]'
+
+# Unsaved-work notes written at the same moment.
+for i in 1 2 3 4 5 6 7 8 9 10; do (. "$H/scripts/common.sh"; note_set "$YK" f/b "par$i" -) & done; wait
+ok "ten chats writing the note at once keep all ten lines" '[ "$(ls "$YS/unsaved-f@b" | grep -c "^par")" = 10 ]'
+
+# Housekeeping.
+mkdir -p "$YS/tmp/idx.left"; touch "$YS/tmp/stamp.left"; touch -t 202001010000 "$YS/tmp/stamp.left" "$YS/tmp/idx.left"
+touch -t 202001010000 "$YS/unsaved-f@b/par1"
+yh load '{"session_id":"y11","source":"startup"}' >/dev/null
+ok "housekeeping empties what killed runs left in tmp/, and keeps the unsaved-work notes" '[ -z "$(ls "$YS/tmp")" ] && [ -f "$YS/unsaved-f@b/par1" ]'
+
+# A "Read on start" entry that names a section is sized by that section.
+{ printf '# Notes\n\n## Summary\n- short\n\n## Reference\n'; head -c 20000 /dev/zero | tr '\0' 'r'; printf '\n'; } > "$YK/f/a/NOTES.md"
+printf '# Track: f/a\n**Goal:** g\n\n**Read on start:**\n- `.trackside/f/a/NOTES.md` § Summary (the rest only when needed)\n' > "$YK/f/a/CONTEXT.md"
+out=$(bash "$H/scripts/audit.sh" "$Y" f/a start)
+ok "a Read on start entry naming a section is sized by that section, not the whole file" '[[ "$out" != *"Read at every start but large"* ]]'
+printf '# Track: f/a\n**Goal:** g\n\n**Read on start:**\n- `.trackside/f/a/NOTES.md`\n' > "$YK/f/a/CONTEXT.md"
+out=$(bash "$H/scripts/audit.sh" "$Y" f/a start)
+ok "while the whole file is" '[[ "$out" == *"Read at every start but large: .trackside/f/a/NOTES.md (19 KB)"* ]]'
+
+# A rename or close reaches the chats on the track, and a parsed hook input is read once.
+ok "every hook reads its input with one jq call" '[ "$(grep -c "jq -r" "$H/hooks/lib.sh")" = 2 ] && ! grep -q "field \\." "$H"/hooks/{load,bind,track,stop,end,compact,notice,load-state}.sh'
+mkdir -p "$Y/bin"; printf '#!/bin/sh\necho x >> "%s/jq-calls"\nexec "%s" "$@"\n' "$Y" "$(command -v jq)" > "$Y/bin/jq"; chmod +x "$Y/bin/jq"
+printf '{"session_id":"y1","tool_name":"Bash","tool_input":{"command":"ls"}}' | PATH="$Y/bin:$PATH" CLAUDE_PROJECT_DIR="$Y" "$H/hooks/track.sh"
+ok "a Bash call that doesn't name STATE.md stops before any jq call" '[ ! -f "$Y/jq-calls" ]'
+printf '{"session_id":"y1","tool_name":"Bash","tool_input":{"command":"cat .trackside/f/a/STATE.md"}}' | PATH="$Y/bin:$PATH" CLAUDE_PROJECT_DIR="$Y" "$H/hooks/track.sh"
+ok "and one that does parses its input once" '[ "$(wc -l < "$Y/jq-calls" | tr -d " ")" = 1 ]'
+ok "done ends by pointing to /trackside:fresh, which clears the chat the right way in each app" 'grep -q "type /trackside:fresh, which clears this chat and continues the track, then say next" "$H/skills/done/SKILL.md"'
+# Found by the independent review of this change.
+Z=$(mktemp -d "${TMPDIR:-/tmp}/trackside-review.XXXXXX"); ZK="$Z/.trackside"; ZS="$ZK/.state"
+mkdir -p "$ZK/g/a" "$ZS"; printf '*\n' > "$ZS/.gitignore"; printf '# Feature: g\n\n**Repos:** none\n' > "$ZK/g/FEATURE.md"
+printf '# Track: g/a\n**Goal:** g\n' > "$ZK/g/a/CONTEXT.md"; state g/a "x [verified]" "y" > "$ZK/g/a/STATE.md"
+zh() { printf '%s' "$2" | CLAUDE_PROJECT_DIR="$Z" "$H/hooks/$1.sh"; [ "$1" != load ] || printf '%s' "$2" | CLAUDE_PROJECT_DIR="$Z" "$H/hooks/load-state.sh" >/dev/null; }
+zh load '{"session_id":"z1","source":"startup","session_title":"g/a"}' >/dev/null
+out=$(zh bind '{"session_id":"z2","prompt":"/trackside:start g/a"}')
+ok "with no open offer anywhere, a second chat on a track is still offered the next number" '[[ "$(jq -r .systemMessage <<<"$out")" == *"\"g/a · 2\" (another chat has \"g/a\")"* ]]'
+zh load '{"session_id":"z3","source":"startup"}' >/dev/null
+zh bind '{"session_id":"z3","prompt":"/trackside:next","session_title":"g/a"}' >/dev/null
+ok "a chat the app started without its title is rebound even when its first message is another trackside command" '[ "$(cat "$ZS/track-z3" 2>/dev/null)" = g/a ]'
+touch "$ZS/unbound-z4"; (cd "$Z" && bash "$H/scripts/bind.sh" "$Z" z4 g/a >/dev/null)
+ok "binding a chat clears the unbound marker from before 0.27.0, so it can't come back later" '[ ! -f "$ZS/unbound-z4" ]'
+out=$(bash "$H/scripts/freshness.sh" "$Z" g/a)
+ok "a feature with no repos isn't told it has no git stamp" '[ "$out" = "The feature lists no repos, so there'"'"'s no code to check." ]'
+{ printf '# Notes\n'; head -c 11000 /dev/zero | tr '\0' 'n'; printf '\n'; } > "$ZK/g/a/NOTES.md"; touch "$ZS/dirty-z5"; printf 'g/a\n' > "$ZS/track-z5"
+mkdir -p "$ZK/g/b"; state g/b "x [verified]" "y" > "$ZK/g/b/STATE.md"
+out=$(cd "$Z" && bash "$H/scripts/bind.sh" "$Z" z5 g/b move)
+ok "a chat the save skill moves isn't asked to read more or start a review" '[[ "$out" == *"What trackside tells every chat on this track:"* && "$out" != *"Read on start"* && "$out" != *"periodic review"* ]] && [ ! -f "$ZS/deep-g@b.started" ]'
+zh load '{"session_id":"z6","source":"startup","session_title":"g/a"}' >/dev/null
+sed 's|^## Inbox$|## Inbox\n- 2026-11-30 · g/b · same-second line|' "$ZK/g/a/STATE.md" > "$Z/s" && mv "$Z/s" "$ZK/g/a/STATE.md"
+out=$(zh bind '{"session_id":"z6","prompt":"go on"}')
+ok "an Inbox line written in the same second the chat read the track still reaches it" '[[ "$out" == *"same-second line"* ]]'
+rm -rf "$Z"
+
+rm -rf "$Y"
+
 echo "--- each rule has one home"
 while IFS=$'\t' read -r phrase home copies why; do
   case "$phrase" in ''|'#'*) continue ;; esac
@@ -1295,16 +1506,17 @@ ok "next checks only the repos the ticket touches" 'grep -q "in each repo the ti
 ok "save, and so fresh, first checks the work fits the track, asks once, and moves the chat with its work" 'grep -q "check that the work fits the track" "$H/skills/save/SKILL.md" && grep -q "ask the user once which track to save it to" "$H/skills/save/SKILL.md" && grep -q "\"<feature>/<track>\" move\`" "$H/skills/save/SKILL.md" && grep -q "checks first that this chat" "$H/skills/fresh/SKILL.md"'
 ok "fresh runs only when asked to clear, and every suggestion of it says it clears this chat" 'grep -q "says yes to a question that said plainly this chat would be cleared" "$H/skills/fresh/SKILL.md" && grep -q "Whenever you suggest it, say in the same sentence that it clears this chat" "$H/skills/fresh/SKILL.md" && grep -q "isn.t a request to clear this one" "$H/skills/fresh/SKILL.md"'
 ok "a judge finding never has the agent rewrite the track unasked" 'grep -q "say what you.d change in it and ask before editing it" "$H/hooks/bind.sh"'
-ok "the deep review applies on its own only edits inside .trackside/" 'grep -q "only in files inside \`.trackside/\`" "$H/skills/audit/SKILL.md" && grep -q "touches any file outside \`.trackside/\`" "$H/skills/audit/SKILL.md" && grep -q "lossless, only in files inside .trackside/" "$H/hooks/load.sh" && grep -q "lossless, only in files inside .trackside/" "$H/skills/start/SKILL.md"'
+ok "the deep review applies on its own only edits inside .trackside/" 'grep -q "only in files inside \`.trackside/\`" "$H/skills/audit/SKILL.md" && grep -q "touches any file outside \`.trackside/\`" "$H/skills/audit/SKILL.md" && grep -q "Next: apply the lossless items" "$H/skills/audit/SKILL.md" && grep -q "apply the lossless items" "$H/scripts/common.sh"'
 ok "a rename asked in words is confirmed first, with the files outside .trackside/ it would change" 'grep -q "If the user asked in words rather than typing /trackside:rename, first confirm in one line" "$H/skills/rename/SKILL.md"'
 ok "keep-whole needs the words, and setup choices need naming one by one" 'grep -q "asks in words to keep this chat whole;" "$H/skills/whole/SKILL.md" && ! grep -q "or as it is" "$H/skills/whole/SKILL.md" && grep -q "a plain yes to the whole proposal accepts the track, not these" "$H/skills/start/SKILL.md"'
 ok "save lists what it recorded" 'grep -q "one line for each decision, Inbox line or rule you wrote" "$H/skills/save/SKILL.md"'
 ok "save and done leave the trackside folder's commit to the Stop hook" '! grep -q "git -C" "$H/skills/save/SKILL.md" && ! grep -q "git -C" "$H/skills/done/SKILL.md" && grep -q "trackside commits it at the end of the turn" "$H/skills/save/SKILL.md"'
-ok "saves are asked for in one edit, in the reload, the reminders and save" 'grep -q "in one edit (one Edit call or one script)" "$H/hooks/load.sh" && grep -q "in one edit (one Edit call or one script)" "$H/skills/save/SKILL.md" && grep -q "Make it one edit" "$H/hooks/track.sh" && grep -q "in one edit each" "$H/hooks/bind.sh"'
+ok "saves are asked for in one edit, in the reload, the reminders and save" 'grep -q "in one edit (one Edit call or one script)" "$H/scripts/common.sh" && grep -q "in one edit (one Edit call or one script)" "$H/skills/save/SKILL.md" && grep -q "Make it one edit" "$H/hooks/track.sh" && grep -q "in one edit each" "$H/hooks/bind.sh"'
 ok "the deep review is capped in turns and kept to the track's files" 'grep -qx "maxTurns: 12" "$H/agents/auditor.md" && grep -q "Read nothing else: not the source docs, code, scripts, other repos or git history" "$H/skills/audit/SKILL.md" && ! grep -q "or the source docs contradict" "$H/skills/audit/SKILL.md"'
 ok "the git offer comes only when .trackside/ is created" 'grep -q "If \`\${CLAUDE_PROJECT_DIR}/.trackside/\` doesn'"'"'t exist yet, also offer three separate choices" "$H/skills/start/SKILL.md"'
 ok "new tracks don't load NOTES.md at every start" '! grep -q "^\*\*Read on start:\*\*" "$H/templates/CONTEXT.md"'
-ok "next, done and save read the chat's binding before acting" '[ "$(grep -l "track-\${CLAUDE_SESSION_ID}" "$H"/skills/{next,done,save}/SKILL.md | wc -l | tr -d " ")" = 3 ]'
+ok "next, done, save, fresh and rename read the chat's binding through where.sh before acting" '[ "$(grep -l "scripts/where.sh\" \"\${CLAUDE_PROJECT_DIR}\" \"\${CLAUDE_SESSION_ID}\"\`" "$H"/skills/{next,done,save,fresh,rename}/SKILL.md | wc -l | tr -d " ")" = 5 ] && [ -z "$(grep -l "track-\${CLAUDE_SESSION_ID}" "$H"/skills/*/SKILL.md)" ]'
+ok "no skill has the user type /clear, which leaves a second chat in VS Code and the terminal" '! grep -rq "Type /clear" "$H/skills" "$H/hooks" "$H/scripts"'
 ok "next and done say they only apply in a chat bound to a track" '[ "$(grep -l "^description: In a chat bound to a track" "$H"/skills/{next,done}/SKILL.md | wc -l | tr -d " ")" = 2 ]'
 ok "a ticket asked for right after binding still waits for approval" 'grep -q "write no code until the user approves" "$H/skills/start/SKILL.md"'
 ok "closing asks about open items once" 'grep -q "Propose, in one list" "$H/skills/close/SKILL.md" && ! grep -q "For each open item, ask" "$H/skills/close/SKILL.md"'

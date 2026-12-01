@@ -5,7 +5,8 @@
 # is refreshed.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-root=$(keep_root "${1:?project root}" "$PWD")
+proj=$(canon "${1:?project root}")
+root=$(keep_root "$proj" "$PWD")
 target="${2:?<feature> or <feature>/<track>}"
 new="${3:?new name}"
 keep=$(keep_dir "$root")
@@ -46,28 +47,39 @@ else
 fi
 updated=0
 while IFS= read -r f; do
+  f="$keep/${f#./}"
   # Twice: a match takes the character after it, so a name one character after another is seen only on a second
   # pass.
   sed -E "${args[@]}" "${args[@]}" "$f" > "$f.tmp" || { rm -f "$f.tmp"; continue; }
   if cmp -s "$f" "$f.tmp"; then rm -f "$f.tmp"; else mv "$f.tmp" "$f"; updated=$((updated + 1)); fi
-done < <(find "$keep" -name '*.md' -not -path "$keep/.git/*" -not -path "$keep/.state/*" -not -path "$keep/_archive/*" -not -name INDEX.md)
+done < <(cd "$keep" && find . -name '*.md' -not -path './.git/*' -not -path './.state/*' -not -path './_archive/*' -not -name INDEX.md)
 echo "Files updated to the new name: $updated"
 
+# The new name of a full name that the rename touches, or nothing.
+renamed_to() {
+  if [ -n "$track" ]; then
+    [ "$1" != "$old" ] || printf '%s' "$to"
+  else
+    [[ "$1" != "$old"/* ]] || printf '%s' "$to/${1#*/}"
+  fi
+}
 kept=0
 renamed=0
 for b in "$st"/track-*; do
   [ -f "$b" ] || continue
   v=$(cat "$b")
-  nv=""
-  if [ -n "$track" ]; then
-    [ "$v" = "$old" ] && nv="$to"
-  else
-    [[ "$v" == "$old"/* ]] && nv="$to/${v#*/}"
-  fi
+  nv=$(renamed_to "$v")
   [ -n "$nv" ] || continue
   sid="${b##*/track-}"
   printf '%s\n' "$nv" > "$b"
   kept=$((kept + 1))
+  # The chat's agent still has the old paths, so it's told at its next message.
+  printf 'trackside: this chat'"'"'s track was renamed from %s to %s.\t%s was renamed to %s; its files are now in %s/. Use that path from now on.\n' \
+    "$v" "$nv" "$v" "$nv" "$(rel "$keep/$nv")" > "$st/notice-$sid"
+  # What the chat was offered follows the new name too, so a later move to another track still sees the name it took.
+  [ "$(cat "$st/name-asked-$sid" 2>/dev/null)" != "$v" ] || printf '%s\n' "$nv" > "$st/name-asked-$sid"
+  cur=$(cat "$st/rename-$sid" 2>/dev/null)
+  case "$cur" in "$v") printf '%s\n' "$nv" > "$st/rename-$sid" ;; "$v · "[0-9]*) printf '%s\n' "$nv${cur#"$v"}" > "$st/rename-$sid" ;; esac
   # Only a title that is the old track's name, numbered or not, follows it; a chat with any other title, or none, keeps
   # it. Only a hook can rename a chat, so the bind hook applies this at the chat's next message, and says so.
   cur=$(cat "$st/seen-$sid" 2>/dev/null)
@@ -76,29 +88,26 @@ for b in "$st"/track-*; do
   renamed=$((renamed + 1))
 done
 echo "Chats kept bound: $kept, renamed at their next message: $renamed"
+tab=$'\t'
 for m in "$st"/named-* "$st"/host-*; do
   [ -f "$m" ] || continue
-  v=$(cat "$m")
-  if [ -n "$track" ]; then
-    [ "$v" = "$old" ] && printf '%s\n' "$to" > "$m"
-  else
-    [[ "$v" == "$old"/* ]] && printf '%s\n' "$to/${v#*/}" > "$m"
-  fi
+  # A desktop link keeps its holder after the track's name.
+  v=$(cut -f1 "$m")
+  rest=$(cut -s -f2- "$m")
+  nv=$(renamed_to "$v")
+  [ -z "$nv" ] || printf '%s%s\n' "$nv" "${rest:+$tab$rest}" > "$m"
 done
 
-# The deep-review record moves too, so a renamed track isn't reviewed again just for its new name.
-if [ -n "$track" ]; then
-  s=$(stamp_file "$keep" "$old")
-  [ -f "$s" ] && mv "$s" "$(stamp_file "$keep" "$to")"
-  [ -f "$s.docs" ] && mv "$s.docs" "$(stamp_file "$keep" "$to").docs"
-  [ -f "$s.unsaved" ] && mv "$s.unsaved" "$(stamp_file "$keep" "$to").unsaved"
-  [ -f "$st/deep-$feature@$track" ] && mv "$st/deep-$feature@$track" "$st/deep-$feature@$new"
-else
-  for s in "$st/stamp-$old@"* "$st/deep-$old@"*; do
-    [ -f "$s" ] || continue
-    case "$s" in */stamp-*) mv "$s" "$st/stamp-$new@${s##*@}" ;; *) mv "$s" "$st/deep-$new@${s##*@}" ;; esac
-  done
-fi
+# The records trackside keeps for each track move too, so a renamed track isn't reviewed or checked again just for its
+# new name, and its unsaved-work note stays with it.
+if [ -n "$track" ]; then pairs="$old $to"; else pairs=$(list_tracks "$keep" "$to" | awk -v o="$old" -v n="$to" '{ print o "/" $0, n "/" $0 }'); fi
+while read -r from into; do
+  [ -n "$from" ] || continue
+  fk="${from%%/*}@${from#*/}"
+  nk="${into%%/*}@${into#*/}"
+  track_records "$keep" "$from" | while IFS= read -r r; do mv "$st/$r" "$st/${r%%-*}-$nk${r#*-"$fk"}"; done
+done <<< "$pairs"
 
-bash "$(dirname "$0")/index.sh" "$root"
+bash "$ts_scripts/index.sh" "$root"
+commit_keep "$keep" "Rename $old to $to"
 exit 0

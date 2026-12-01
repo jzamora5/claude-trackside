@@ -5,11 +5,12 @@
 # leave it out: a shell variable in their command keeps it from matching their pre-approval.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-root=$(keep_root "${1:?project root}" "$PWD")
+proj=$(canon "${1:?project root}")
+root=$(keep_root "$proj" "$PWD")
 track="${2:?<feature>/<track>}"
 keep=$(keep_dir "$root")
 stamp=$(stamp_file "$keep" "$track")
-worktree=$(worktree_root "$root" "${3:-$PWD}")
+worktree=$(worktree_root "$root" "$(canon "${3:-$PWD}")")
 
 # doc_changes <doc> <old index> <new index> <cited IDs>: one line on what changed in the doc, then "cited<TAB>ID"
 # for each ID the track cites that changed or was removed.
@@ -39,7 +40,7 @@ doc_changes() {
 # most often rests on.
 docs="$stamp.docs"
 if [ -s "$docs" ]; then
-  tmp=$(mktemp -d "$keep/.state/fresh.XXXXXX")
+  tmp=$(mktemp -d "$(state_tmp "$keep")/fresh.XXXXXX")
   cited=$(ids_in "$keep/$track/STATE.md" "$keep/$track/CONTEXT.md" | tr '\n' ' ')
   report=""
   while IFS= read -r doc; do
@@ -62,6 +63,10 @@ if [ -s "$docs" ]; then
   fi
 fi
 
+if [ -z "$(repos_of "$keep/${track%%/*}/FEATURE.md")" ]; then
+  echo "The feature lists no repos, so there's no code to check."
+  exit 0
+fi
 if [ ! -s "$stamp" ]; then
   echo "No git stamp yet: STATE.md hasn't been saved through trackside in a git repo here, so its claims aren't checked against git."
   exit 0

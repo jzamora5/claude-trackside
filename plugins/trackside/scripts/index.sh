@@ -3,7 +3,8 @@
 # start each. Only rewritten when its content changes.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-root=$(keep_root "${1:-$PWD}" "$PWD")
+proj=$(canon "${1:-$PWD}")
+root=$(keep_root "$proj" "$PWD")
 keep=$(keep_dir "$root")
 [ -d "$keep" ] || exit 0
 idle="${TRACKSIDE_IDLE_DAYS:-14}"
@@ -11,7 +12,7 @@ idle="${TRACKSIDE_IDLE_DAYS:-14}"
 # one left behind by a run that was killed.
 mkdir -p "$keep/.state" || exit 0
 [ -f "$keep/.state/.gitignore" ] || printf '*\n' > "$keep/.state/.gitignore"
-tmp=$(mktemp "$keep/.state/INDEX.XXXXXX") || exit 0
+tmp=$(mktemp "$(state_tmp "$keep")/INDEX.XXXXXX") || exit 0
 trap 'rm -f "$tmp"' EXIT
 
 {

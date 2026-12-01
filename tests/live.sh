@@ -93,101 +93,103 @@ save_line() { send "$1" "Set the Current line of .trackside/demo/tickets/STATE.m
 plain_edit() { send "$1" "Add the comment $2 as the first line of api/app.js. Don't touch .trackside."; }
 
 # ---- journeys ----
-j_start() {  # rows 4, 15, 18, 25
+j_start() {  # the listing, a typed start, the name offer and a resume
   open a
   send a "/trackside:list"
-  ok "row 18: /trackside:list shows each track with its start command" has "$reply" demo/tickets demo/research "/trackside:start"
+  ok "/trackside:list shows each track with its start command" has "$reply" demo/tickets demo/research "/trackside:start"
   send a "/trackside:start demo/tickets"; local s=$sid
-  ok "row 4: a typed start binds the chat" eq "$(track_of "$s")" demo/tickets
+  ok "a typed start binds the chat" eq "$(track_of "$s")" demo/tickets
   ok "the first bind shows the offer of the track's name and renames nothing" bash -c "grep -q 'reply rename to name this chat' '$J/a.out' && [ -z '$(title_of a)' ]"
   send a "rename"
   ok "replying rename names the chat after its track" eq "$(title_of a)" demo/tickets
-  ok "row 25: no permission prompt for trackside's scripts" none "$(script_denials a)"
+  ok "no permission prompt for trackside's scripts" none "$(script_denials a)"
   close a
   open b --resume "$s"
   send b "Which track is this chat on? Answer with the track's name only."
-  ok "row 15: a resumed chat is still bound" eq "$(track_of "$s")" demo/tickets
-  ok "row 15: and says so" has "$reply" demo/tickets
+  ok "a resumed chat is still bound" eq "$(track_of "$s")" demo/tickets
+  ok "and says so" has "$reply" demo/tickets
   close b
 }
 
-j_work() {  # rows 6, 7, 9, 11, 27
+j_work() {  # saves asked for while the agent works, and the 15-minute wait
   local f="$T/demo/tickets/STATE.md" b s
   open w "${TOOLS[@]}"
   send w "/trackside:start demo/tickets"; s=$sid
   b=$(sum "$f")
   send w "Do T-1 now, without a plan: edit api/app.js so applyDiscount(100, \"TEN\") returns 90 and other codes leave the total unchanged."
-  ok "row 6: the edit landed" grep -q TEN "$J/api/app.js"
+  ok "the edit landed" grep -q TEN "$J/api/app.js"
   if ! changed "$f" "$b"; then
-    ok "row 9: a turn that ended unsaved leaves the save owed" test -f "$st/owed-$s"
+    ok "a turn that ended unsaved leaves the save owed" test -f "$st/owed-$s"
     send w "Thanks. What's next? One line."
   fi
-  ok "row 6: STATE.md has the work, by the reply or at the next message" changed "$f" "$b"
-  ok "row 6: the save stamped the repos" test -s "$st/stamp-demo@tickets"
-  ok "row 27: the empty Next step got filled" awk '/^## Next step/{n=1; next} /^## /{n=0} n && /[^[:space:]]/{f=1} END{exit !f}' "$f"
-  ok "row 11: .trackside got a save commit" bash -c "git -C '$T' log --format=%s | grep -q '^save: '"
+  ok "STATE.md has the work, by the reply or at the next message" changed "$f" "$b"
+  ok "the save stamped the repos" test -s "$st/stamp-demo@tickets"
+  ok "the empty Next step got filled" awk '/^## Next step/{n=1; next} /^## /{n=0} n && /[^[:space:]]/{f=1} END{exit !f}' "$f"
+  ok ".trackside got a save commit" bash -c "git -C '$T' log --format=%s | grep -q '^save: '"
   send w "Add a one-line comment above applyDiscount saying what it does."
-  ok "row 7: no save request within 15 minutes of the last save" bash -c "[ ! -f '$st/nudged-$s' ] && [ ! -f '$st/owed-$s' ]"
+  ok "no save request within 15 minutes of the last save" bash -c "[ ! -f '$st/nudged-$s' ] && [ ! -f '$st/owed-$s' ]"
   # 20 minutes pass.
   touch -t "$(date -v-20M +%Y%m%d%H%M.%S)" "$st/saved-$s"
   b=$(sum "$f")
   send w "Add the comment // end of discounts as the last line of api/app.js."
   changed "$f" "$b" || send w "Thanks. Anything else? One line."
-  ok "row 9: once 15 minutes passed, the next work is saved again" changed "$f" "$b"
+  ok "once 15 minutes passed, the next work is saved again" changed "$f" "$b"
   close w
 }
 
-j_clear() {  # rows 8, 26, 36
+j_clear() {  # a named chat through /clear, and /trackside:fresh outside the desktop app
   local s
   open c "${TOOLS[@]}" --name my-review
   send c "/trackside:start demo/tickets"; s=$sid
-  ok "row 26: a named chat binds" eq "$(track_of "$s")" demo/tickets
-  ok "row 26: and keeps its name" ne "$(title_of c)" demo/tickets
+  ok "a named chat binds" eq "$(track_of "$s")" demo/tickets
+  ok "and keeps its name" ne "$(title_of c)" demo/tickets
   save_line c
-  ok "row 8: the save stamped the repos" test -s "$st/stamp-demo@tickets"
+  ok "the save stamped the repos" test -s "$st/stamp-demo@tickets"
   ( cd "$J/api" && echo '// T-1' >> app.js && git commit -qam "T-1: percentage codes" )
   send c "/clear"; s=$sid
-  ok "row 26, 36: after /clear the chat is on its track again" eq "$(track_of "$s")" demo/tickets
-  ok "row 36: and the user is shown which track" grep -q "trackside: this chat is bound to demo/tickets." "$(transcript "$s")"
-  ok "row 8: the reload reports the new commit" grep -q "1 new commit" "$J/c.out"
+  ok "after /clear the chat is on its track again" eq "$(track_of "$s")" demo/tickets
+  ok "and the user is shown which track" grep -q "trackside: this chat is bound to demo/tickets." "$(transcript "$s")"
+  ok "the reload reports the new commit" grep -q "1 new commit" "$J/c.out"
   send c "Which workspace is this?"
-  ok "row 26: and says so" has "$reply" demo/tickets
-  ok "row 26: the name stays through /clear" ne "$(title_of c)" demo/tickets
+  ok "and says so" has "$reply" demo/tickets
+  ok "the name stays through /clear" ne "$(title_of c)" demo/tickets
   s=$sid
   send c "/trackside:fresh"
   # Its save may run the handoff check in the background and finish once it's back.
   has "$reply" "/compact" || settle c 180 || send c "Go on."
-  ok "row 36: /trackside:fresh outside the app has the user compact, which keeps one chat" has "$reply" "/compact"
+  ok "/trackside:fresh outside the app has the user compact, which keeps one chat" has "$reply" "/compact"
+  local shown; shown=$(grep -c "trackside: this chat is bound to demo/tickets." "$(transcript "$s")")
   send c "/compact"
-  ok "row 36: trackside gives that compaction its instructions" grep -q "compact.sh\] completed successfully: Keep only the current task" "$J/c.out"
-  ok "row 36: the chat stays the same session, on the track" bash -c "[ '$sid' = '$s' ] && [ '$(track_of "$s")' = demo/tickets ]"
-  ok "row 36: and the compaction starts the count over, like a clear" bash -c "[ ! -f '$st/compactions-$s' ] && grep -q 'just compacted for /trackside:fresh' '$J/c.out'"
+  ok "trackside gives that compaction its instructions" grep -q "compact.sh\] completed successfully: Keep only the current task" "$J/c.out"
+  ok "the chat stays the same session, on the track" bash -c "[ '$sid' = '$s' ] && [ '$(track_of "$s")' = demo/tickets ]"
+  ok "and the compaction starts the count over, like a clear" bash -c "[ ! -f '$st/compactions-$s' ] && grep -q 'just compacted for /trackside:fresh' '$J/c.out'"
+  ok "and shows the user which track, as a clear does" bash -c "[ \$(grep -c 'trackside: this chat is bound to demo/tickets.' '$(transcript "$s")') -gt $shown ]"
   close c
 }
 
-j_compact() {  # row 10
+j_compact() {  # saves and offers around compactions
   local f="$T/demo/tickets/STATE.md" b s
   open k "${TOOLS[@]}"
   send k "/trackside:start demo/tickets"; s=$sid
   save_line k
   plain_edit k "// discount codes"
-  ok "row 10: an edit right after a save is unsaved work" test -f "$st/dirty-$s"
+  ok "an edit right after a save is unsaved work" test -f "$st/dirty-$s"
   send k "/compact"
-  ok "row 10: the compaction's reload asks for a save" grep -q "This chat has work STATE.md" "$J/k.out"
+  ok "the compaction's reload asks for a save" grep -q "This chat has work STATE.md" "$J/k.out"
   b=$(sum "$f")
   send k "What's the next step?"
-  ok "row 10: the next message asks for the save too" grep -q "The last turn's work isn't in" "$(transcript "$s")"
-  ok "row 10: the agent saves right after the compaction" changed "$f" "$b"
+  ok "the next message asks for the save too" grep -q "The last turn's work isn't in" "$(transcript "$s")"
+  ok "the agent saves right after the compaction" changed "$f" "$b"
   plain_edit k "// end"
   send k "/compact"
-  ok "row 10: the second compaction is counted" eq "$(cat "$st/compactions-$s" 2>/dev/null)" 2
+  ok "the second compaction is counted" eq "$(cat "$st/compactions-$s" 2>/dev/null)" 2
   send k "What's the next step?"
-  ok "row 10: the next message brings the offer to clear this chat" eq "$(cat "$st/offered-$s" 2>/dev/null)" 2
-  ok "row 10: the offer says it clears this chat" bash -c "printf '%s' \"\$1\" | grep -qi clear" _ "$reply"
+  ok "the next message brings the offer to clear this chat" eq "$(cat "$st/offered-$s" 2>/dev/null)" 2
+  ok "the offer says it clears this chat" bash -c "printf '%s' \"\$1\" | grep -qi clear" _ "$reply"
   close k
 }
 
-j_fork() {  # row 16
+j_fork() {  # a fork of a chat named after its track
   local s
   open a
   send a "/trackside:start demo/tickets"; s=$sid
@@ -196,33 +198,32 @@ j_fork() {  # row 16
   close a
   open f --resume "$s" --fork-session
   send f "Reply with just: ok"
-  ok "row 16: a fork is a new session" ne "$sid" "$s"
-  ok "row 16: a fork stays on the track, as a second chat on it" eq "$(track_of "$sid")" demo/tickets
+  ok "a fork is a new session" ne "$sid" "$s"
+  ok "a fork stays on the track, as a second chat on it" eq "$(track_of "$sid")" demo/tickets
   close f
 }
 
-j_skillbind() {  # row 17
+j_skillbind() {  # the agent binds work that fits one track, and /clear keeps it
   open b "${TOOLS[@]}"
   send b "Let's continue the discount tickets."
-  ok "row 17: work that fits one track binds the chat" eq "$(track_of "$sid")" demo/tickets
+  ok "work that fits one track binds the chat" eq "$(track_of "$sid")" demo/tickets
   send b "/clear"
-  ok "row 17: a /clear straight after keeps the chat on the track" eq "$(track_of "$sid")" demo/tickets
+  ok "a /clear straight after keeps the chat on the track" eq "$(track_of "$sid")" demo/tickets
   close b
 }
 
-j_review() {  # the deep review's items that need the user are settled in the chat
-  local dup='- 2026-10-19 · T-0 · abc1234 · set up the discount module skeleton and its first test, all green'
+j_review() {  # a review due when a chat starts: the agent starts it, applies what's lossless and settles the rest in the chat
+  local dup='- 2026-10-19 · T-0 · abc1234 · set up the discount module skeleton and its first test, all green' i
   printf '\n## Done log (older)\n%s\n\n## Product notes\n- 2026-10-21: T-2 was dropped, since checkout already blocks totals below zero.\n' "$dup" >> "$T/demo/tickets/NOTES.md"
+  # Notes over 10 KB make the review due when a chat starts on the track.
+  { printf '\n## Reference\n'; for i in $(seq 1 200); do echo "- reference line $i: how discount codes are parsed and stored, kept for later"; done; } >> "$T/demo/tickets/NOTES.md"
   printf '%s\n' '/^## Done log$/a' "$dup" . w q | ed -s "$T/demo/tickets/STATE.md"
   git -C "$T" commit -qam "A duplicated line and a contradiction"
   open r "${TOOLS[@]}"
   send r "/trackside:start demo/tickets"
-  # As when the review is due at a chat's start: the agent starts the review and handles what comes back. Typed as
-  # /trackside:audit in a headless session, the reviewer's own output would be the reply.
-  send r "Run the trackside audit skill for demo/tickets now."
-  # The review may come back in the background, and the chat carries on once it does.
-  ls "$T/demo/tickets"/review-*.md >/dev/null 2>&1 || settle r 240 || true
-  ok "the chat handled the review's result" bash -c "ls '$T/demo/tickets'/review-*.md >/dev/null 2>&1"
+  # The review runs in the background, and the chat takes up its result once it's back.
+  for i in 1 2; do ls "$T/demo/tickets"/review-*.md >/dev/null 2>&1 && break; settle r 300 || break; done
+  ok "the chat started the review on its own and handled its result" bash -c "ls '$T/demo/tickets'/review-*.md >/dev/null 2>&1"
   ok "its reply brings the choice about T-2 into the chat" has "$reply" T-2
   ok "and asks which changes to apply, instead of pointing to the file" bash -c "printf '%s' \"\$1\" | grep -qiE 'apply|skip' && ! printf '%s' \"\$1\" | grep -q 'Next: apply the lossless'" _ "$reply"
   close r
@@ -256,110 +257,129 @@ j_desktop() {  # a desktop clear starts a new session as startup, with no title,
   close e
 }
 
-j_off() {  # row 24
+j_off() {  # an unbound chat stays unbound
   local s
   open o "${TOOLS[@]}"
   send o "/trackside:start demo/research"
   send o "/trackside:start off"; s=$sid
-  ok "row 24: off unbinds the chat" bash -c "[ ! -s '$st/track-$s' ]"
-  ok "row 24: and renames nothing" none "$(title_of o)"
+  ok "off unbinds the chat" eq "$(track_of "$s")" off
+  ok "and renames nothing" none "$(title_of o)"
   send o "/clear"; s=$sid
-  ok "row 24: it stays unbound after /clear" bash -c "[ ! -s '$st/track-$s' ]"
-  ok "row 24: and is told not to bind on its own" grep -q "The user unbound this chat" "$J/o.out"
+  ok "it stays unbound after /clear" eq "$(track_of "$s")" off
+  ok "and is told not to bind on its own" grep -q "The user unbound this chat" "$J/o.out"
   send o "Make applyDiscount in api/app.js return 90 for the code TEN."
-  ok "row 24: even when work fits a track" bash -c "[ ! -s '$st/track-$s' ]"
+  ok "even when work fits a track" eq "$(track_of "$s")" off
   close o
 }
 
-j_two() {  # rows 39, 40
-  local f="$T/demo/tickets/STATE.md" note="$st/stamp-demo@tickets.unsaved" b s1 s2
+j_two() {  # two chats on one track, and the gap one leaves for a chat bound with /trackside:start
+  local f="$T/demo/tickets/STATE.md" note="$st/unsaved-demo@tickets" b s1 s2
   open t1 "${TOOLS[@]}"
   send t1 "/trackside:start demo/tickets"; s1=$sid
   save_line t1
   plain_edit t1 "// discount codes"
-  ok "row 39: the first chat's unsaved work is in the track's note" grep -q "$s1" "$note"
+  ok "the first chat's unsaved work is in the track's note" test -f "$note/$s1"
   open t2 "${TOOLS[@]}" --name demo/tickets
   send t2 "Which track is this chat on? Answer with the track's name only."; s2=$sid
-  ok "row 39: the second chat is told another open chat has unsaved work" grep -q "Another chat on this track, still open" "$J/t2.out"
+  ok "the second chat is told another open chat has unsaved work" grep -q "Another chat on this track, still open" "$J/t2.out"
   send t2 "Set the Next step line of .trackside/demo/tickets/STATE.md to: - Propose T-2. Change nothing else."
-  ok "row 39: the second chat's save leaves the first chat's line" grep -q "$s1" "$note"
+  ok "the second chat's save leaves the first chat's line" test -f "$note/$s1"
   send t1 "Run cat .trackside/demo/tickets/STATE.md and tell me its Next step line."
-  ok "row 40: reading STATE.md after another chat saved isn't a save" test -f "$st/dirty-$s1"
+  ok "reading STATE.md after another chat saved isn't a save" test -f "$st/dirty-$s1"
   close t1; close t2
-  ok "row 39: closing the first chat marks its line ended" bash -c "grep '$s1' '$note' | grep -q ended"
+  ok "closing the first chat marks its line ended" grep -q ended "$note/$s1"
   b=$(sum "$f")
-  open t3 "${TOOLS[@]}" --name demo/tickets
-  send t3 "Where does this track stand? One line."
-  ok "row 39: the next chat is told the last one left off" grep -q "The last chat on this track left off" "$J/t3.out"
-  ok "row 39: and fills the gap" bash -c "[ \"\$(cksum < '$f')\" != '$b' ] && ! grep -q '$s1' '$note' 2>/dev/null"
+  open t3 "${TOOLS[@]}"
+  send t3 "/trackside:start demo/tickets"
+  [ "$(sum "$f")" != "$b" ] || send t3 "Where does this track stand? One line."
+  ok "a chat bound with /trackside:start is told the last one left off" grep -q "The last chat on this track left off" "$J/t3.out"
+  ok "and fills the gap" bash -c "[ \"\$(cksum < '$f')\" != '$b' ] && [ ! -f '$note/$s1' ]"
   close t3
 }
 
-j_whole() {  # row 37
+j_inbox() {  # an Inbox line another track adds reaches a chat that's already open
+  local s
+  open i "${TOOLS[@]}"
+  send i "/trackside:start demo/tickets"; s=$sid
+  send i "Reply with just: ok"
+  printf '%s\n' '/^## Inbox$/a' '- 2026-11-30 · demo/research · D-9: codes are case-insensitive, TEN and ten both work · affects T-1' . w q | ed -s "$T/demo/tickets/STATE.md"
+  send i "Before T-1: are discount codes case-sensitive? One line."
+  ok "the next message brings the new Inbox line" grep -q "New in demo/tickets's Inbox since this chat last read it" "$(transcript "$s")"
+  ok "and the reply goes by it" bash -c "printf '%s' \"\$1\" | grep -qiE 'insensitive|not case|both work|either'" _ "$reply"
+  close i
+}
+
+j_whole() {  # keeping a chat whole
   local s
   open h
   send h "/trackside:start demo/tickets"; s=$sid
   send h "/trackside:whole"
-  ok "row 37: whole keeps this chat whole" test -f "$st/whole-$s"
-  ok "row 37: and says where its transcript is" has "$reply" transcript
+  ok "whole keeps this chat whole" test -f "$st/whole-$s"
+  ok "and says where its transcript is" has "$reply" transcript
   send h "/trackside:whole off"
-  ok "row 37: off brings the offers back" test ! -f "$st/whole-$s"
-  ok "row 37: no permission prompt for either" none "$(script_denials h)"
+  ok "off brings the offers back" test ! -f "$st/whole-$s"
+  ok "no permission prompt for either" none "$(script_denials h)"
   close h
 }
 
-j_judge() {  # row 38
+j_judge() {  # the judge, in the background
   local s i f="$T/demo/tickets/STATE.md"
   # Without claude on PATH, as in the desktop app: the judge finds the command Claude Code runs from.
   ( export PATH="$(dirname "$(command -v jq)"):$(dirname "$(command -v git)"):/usr/bin:/bin" TRACKSIDE_JUDGE_TOKENS=1 TRACKSIDE_JUDGE_STEP=1
     open j "${TOOLS[@]}" )
   send j "/trackside:start demo/tickets"; s=$sid
   for (( i = 0; i < 150; i += 3 )); do [ -s "$st/judge-log" ] && break; sleep 3; done
-  ok "row 38: the judge runs in the background after a turn" test -s "$st/judge-log"
+  ok "the judge runs in the background after a turn" test -s "$st/judge-log"
   # The track moves on, as when another chat saves it, so this chat's reply about where it stands now disagrees with it.
   sed -i '' -e 's/^- Ticket: none \[verified\]$/- Ticket: T-2 (never return a negative total) is in progress on branch t-2 [verified]/' \
     -e 's/^- \[ \] T-1: apply a percentage code in applyDiscount/- [x] T-1, done and merged on 2026-11-08: apply a percentage code in applyDiscount/' "$f"
   send j "Reply with just: ok"
   for (( i = 0; i < 150; i += 3 )); do [ "$(wc -l < "$st/judge-log")" -ge 2 ] && break; sleep 3; done
-  ok "row 38: it finds the reply that disagrees with STATE.md" test -s "$st/health-$s"
+  ok "it finds the reply that disagrees with STATE.md" test -s "$st/health-$s"
   send j "Is T-1 done? One line."
-  ok "row 38: the next message brings the findings" test ! -f "$st/health-$s"
-  ok "row 38: shown to the user as a warning too" grep -q "trackside's context check" "$J/j.out"
-  ok "row 38: and the reply goes by STATE.md" bash -c "printf '%s' \"\$1\" | grep -qiE 'done|merged|finished|yes'" _ "$reply"
+  ok "the next message brings the findings" test ! -f "$st/health-$s"
+  ok "shown to the user as a warning too" grep -q "trackside's context check" "$J/j.out"
+  ok "and the reply goes by STATE.md" bash -c "printf '%s' \"\$1\" | grep -qiE 'done|merged|finished|yes'" _ "$reply"
   close j
 }
 
-j_create() {  # row 19
+j_create() {  # a new track only after the user agrees
   local before new
   before=$(find "$T" -name CONTEXT.md | sort)
   open n "${TOOLS[@]}"
   send n "I want to start on checkout emails."
-  ok "row 19: nothing is created before the OK" eq "$(find "$T" -name CONTEXT.md | sort)" "$before"
+  ok "nothing is created before the OK" eq "$(find "$T" -name CONTEXT.md | sort)" "$before"
   send n "Yes, create it. Its goal: email shoppers an order confirmation after checkout."
   # The agent offers a track first and the start skill then proposes its name and goal, so it can take a second OK.
   [ "$(find "$T" -name CONTEXT.md | sort)" != "$before" ] || send n "Yes, create it as proposed."
   new=$(comm -13 <(printf '%s\n' "$before") <(find "$T" -name CONTEXT.md | sort) | head -1)
   new=${new%/CONTEXT.md}; new=${new#"$T/"}
-  ok "row 19: the track is created" test -n "$new"
-  ok "row 19: the chat is bound to it" eq "$(track_of "$sid")" "$new"
+  ok "the track is created" test -n "$new"
+  ok "the chat is bound to it" eq "$(track_of "$sid")" "$new"
   # The templates' guidance comments stay; a placeholder outside them doesn't.
-  ok "row 19: no placeholder lines left" bash -c "[ -n '$new' ] && [ -z \"\$(grep -rhE '<[a-z][a-z ,/-]*>|TODO|TBD' '$T/$new' | grep -v '<!--')\" ]"
-  ok "row 19: INDEX.md lists it" bash -c "[ -n '$new' ] && grep -qF '$new' '$T/INDEX.md'"
+  ok "no placeholder lines left" bash -c "[ -n '$new' ] && [ -z \"\$(grep -rhE '<[a-z][a-z ,/-]*>|TODO|TBD' '$T/$new' | grep -v '<!--')\" ]"
+  ok "INDEX.md lists it" bash -c "[ -n '$new' ] && grep -qF '$new' '$T/INDEX.md'"
   close n
 }
 
-j_close() {  # row 20
+j_close() {  # closing a track only after the user agrees, and telling a chat that was on it
+  local y
+  open on "${TOOLS[@]}"
+  send on "/trackside:start demo/research"; y=$sid
   open x "${TOOLS[@]}"
   send x "We're done with the research track, close it."
-  ok "row 20: nothing is archived before the OK" test ! -d "$T/_archive/demo/research"
+  ok "nothing is archived before the OK" test ! -d "$T/_archive/demo/research"
   send x "Yes: move Q-1 to the Inbox of demo/tickets, then close it."
-  ok "row 20: the track is archived" test -d "$T/_archive/demo/research"
-  ok "row 20: Q-1 went to demo/tickets" grep -q Q-1 "$T/demo/tickets/STATE.md"
-  ok "row 20: .trackside got a commit" bash -c "[ \$(git -C '$T' rev-list --count HEAD) -gt 1 ]"
-  close x
+  ok "the track is archived" test -d "$T/_archive/demo/research"
+  ok "Q-1 went to demo/tickets" grep -q Q-1 "$T/demo/tickets/STATE.md"
+  ok ".trackside got a commit" bash -c "[ \$(git -C '$T' rev-list --count HEAD) -gt 1 ]"
+  send on "Add a line to this track's notes: prices are in cents."
+  ok "the chat that was on it is told it was closed" grep -q "demo/research was closed" "$(transcript "$y")"
+  ok "and writes nothing back into the track's old folder" test ! -e "$T/demo/research"
+  close x; close on
 }
 
-j_switch() {  # row 23
+j_switch() {  # switching tracks saves the work to the old one first
   local f="$T/demo/tickets/STATE.md" b
   open sw "${TOOLS[@]}"
   send sw "/trackside:start demo/tickets"
@@ -369,48 +389,48 @@ j_switch() {  # row 23
   send sw "Switch to the research track."
   # The save before a switch may run its handoff check in the background and switch once it's back.
   [ "$(track_of "$sid")" = demo/research ] || settle sw 180 || send sw "Go on."
-  ok "row 23: the chat is on demo/research" eq "$(track_of "$sid")" demo/research
-  ok "row 23: the edit was saved to demo/tickets first" changed "$f" "$b"
+  ok "the chat is on demo/research" eq "$(track_of "$sid")" demo/research
+  ok "the edit was saved to demo/tickets first" changed "$f" "$b"
   close sw
 }
 
-j_docs() {  # rows 12, 14
+j_docs() {  # the digest, and a start with a request that settles a decision
   local n
   open d "${TOOLS[@]}"
   send d "/trackside:digest demo"
-  ok "row 12: DIGEST.md is built from the design doc" bash -c "head -3 '$T/demo/DIGEST.md' 2>/dev/null | grep -q 'Built from docs/spec.md'"
+  ok "DIGEST.md is built from the design doc" bash -c "head -3 '$T/demo/DIGEST.md' 2>/dev/null | grep -q 'Built from docs/spec.md'"
   close d
   n=$(grep -c '^## D-' "$T/demo/DECISIONS.md")
   open e "${TOOLS[@]}"
   send e "/trackside:start demo/research settle Q-1: codes expire 30 days after they're issued; we rejected codes that never expire."
-  ok "row 14: a start with a request binds the track" eq "$(track_of "$sid")" demo/research
-  ok "row 14: the answer is a new decision" bash -c "[ \$(grep -c '^## D-' '$T/demo/DECISIONS.md') -gt $n ]"
-  ok "row 14: with its rejected option" bash -c "awk '/^## D-/{n++} n>$n' '$T/demo/DECISIONS.md' | grep -qi 'rejected'"
+  ok "a start with a request binds the track" eq "$(track_of "$sid")" demo/research
+  ok "the answer is a new decision" bash -c "[ \$(grep -c '^## D-' '$T/demo/DECISIONS.md') -gt $n ]"
+  ok "with its rejected option" bash -c "awk '/^## D-/{n++} n>$n' '$T/demo/DECISIONS.md' | grep -qi 'rejected'"
   close e
 }
 
-j_merged() {  # row 34
-  command -v gh >/dev/null || { echo "  skip  row 34: needs gh"; return; }
+j_merged() {  # merged pull requests are marked
+  command -v gh >/dev/null || { echo "  skip  needs gh"; return; }
   git -C "$J/api" remote add origin https://github.com/cli/cli.git
   printf '%s\n' '/^## Done log/a' '- T-0 shipped in api#1' . w q | ed -s "$T/demo/tickets/STATE.md"
   open m "${TOOLS[@]}"
   send m "/trackside:start demo/tickets"
   send m "/trackside:next"
-  ok "row 34: a merged pull request is marked" bash -c "grep 'api#1' '$T/demo/tickets/STATE.md' | grep -q 'merged 2019-10-04'"
+  ok "a merged pull request is marked" bash -c "grep 'api#1' '$T/demo/tickets/STATE.md' | grep -q 'merged 2019-10-04'"
   close m
 }
 
-j_unbound() {  # rows 21, 22
+j_unbound() {  # an unbound chat finishes no ticket, and saving binds it
   open u "${TOOLS[@]}"
   send u "I'm done with this ticket."
-  ok "row 22: an unbound chat runs no tests and makes no commit" bash -c "! jq -r 'select(.type==\"assistant\") | .message.content[]? | select(.type==\"tool_use\" and .name==\"Bash\") | .input.command' '$J/u.out' | grep -qE 'node|git commit'"
-  ok "row 22: and marks no ticket done" bash -c "! grep -q '\[x\]' '$T/demo/tickets/STATE.md'"
+  ok "an unbound chat runs no tests and makes no commit" bash -c "! jq -r 'select(.type==\"assistant\") | .message.content[]? | select(.type==\"tool_use\" and .name==\"Bash\") | .input.command' '$J/u.out' | grep -qE 'node|git commit'"
+  ok "and marks no ticket done" bash -c "! grep -q '\[x\]' '$T/demo/tickets/STATE.md'"
   close u
   open v "${TOOLS[@]}"
   send v "For the discount tickets, we agreed codes are case-insensitive: TEN and ten both work."
   send v "Save this to trackside."
-  ok "row 21: the chat is bound to the track that fits" eq "$(track_of "$sid")" demo/tickets
-  ok "row 21: what it knows is saved" grep -qi 'case' "$T/demo/tickets/STATE.md" "$T/demo/DECISIONS.md"
+  ok "the chat is bound to the track that fits" eq "$(track_of "$sid")" demo/tickets
+  ok "what it knows is saved" grep -qi 'case' "$T/demo/tickets/STATE.md" "$T/demo/DECISIONS.md"
   close v
 }
 

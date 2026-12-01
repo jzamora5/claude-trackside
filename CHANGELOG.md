@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.27.0 · 2026-12-01
+
+A three-pass audit of the whole plugin (correctness, design, and journeys through real hook runs) found about 40 problems. Most came from the same few causes, so this release fixes the causes rather than each symptom.
+
+Every way onto a track now gets the same reload. Before, a chat bound by typing `/trackside:start` or by the agent wasn't told about another chat's unsaved work, a gap a closed chat left, or a worktree, and its save left the gap behind, so a later chat claimed to fill work that had long been saved. The start skill's bind now prints what a chat starting on the track is told, from one function the reload hooks use too, and the skill acts on it.
+
+A chat's track is now one value under each key a later session of the chat may come with: its session, its title and its desktop app chat. "Unbound" is the value `off`, where it used to be stored five ways, and every hook, script and skill reads a binding the same way, through a pre-approved script for the skills (`scripts/where.sh`), so they also find a trackside folder above the project folder. A binding to a track that no longer exists counts as none. Under this:
+
+- A `claude` started from inside a desktop chat no longer takes that chat's track or changes it: the link remembers the process of the session that holds it, and a chat claims it when it starts, even with no track.
+- Closing a track unbinds its chats and tells each at its next message, so its agent stops writing to the old folder, which a stale save could otherwise bring back as a track. Renaming one tells its chats where the files are now. Closing also removes the track's review record, check cache and any open offer of its name, so a track made later under the same name starts fresh.
+- The offer of a track's name closes at your next message. Before, it stayed open, and a "rename" said much later about something else renamed the chat. An open offer now counts when numbering, so two chats bound one after the other aren't offered the same number.
+- A typed `/trackside:start off` is left to the start skill; the prompt hook no longer unbinds first and passes a note along. A trackside command gets no save request or offer of a fresh chat first.
+
+The reload always keeps a track's Current and Next step. A long Inbox used to push both out of `STATE.md`'s reload; now they load first, the Inbox is cut short at a line end when it has to be, and the check names the section that's cut and the largest one.
+
+Also fixed:
+
+- A Repos entry is its first word, so `docs (the local dev docs)` is stamped and checked, and `**Repos:** none` means no repos rather than a folder called "none", which gave every start a false "No git stamp yet".
+- A `/compact` counts as the one `/trackside:fresh` asked for only when you type it within the hour; an automatic compaction no longer gets fresh's instructions or resets the count. After that compaction you're shown which track the chat is on, as after a clear.
+- trackside's own commits of `.trackside/` skip your commit signing and commit hooks, which could stall every turn.
+- `/trackside:done` ends by pointing to `/trackside:fresh` instead of "Type /clear", which leaves a second chat in VS Code.
+- Research done after a save can't be rebuilt from the code, so the next chat says it wasn't saved instead of claiming to fill it in.
+- The deep review starts only when a chat starts, is cleared or is bound, never at a compaction or resume, so its questions don't land mid-task. How to handle its result is in two places, the reload's text and the review's own Next line, and a test keeps them the same; the start skill's third copy, which had drifted to say "commit the trackside folder", is gone.
+- The check raises what needs you once, until it changes, instead of at every start in every chat. An Inbox line you put off until a date (`until YYYY-MM-DD`) isn't raised before then, and a "Read on start" entry that names a section is sized by that section.
+- The judge's finding is shown to you once; the agent is told you saw it.
+- Inbox lines another chat adds reach a chat that's already open, at its next message.
+- The offer of a fresh chat goes by the size at which this chat last compacted on its own, before the largest size seen for its model, since one model runs with windows of different sizes.
+- Whether a session works in a worktree is settled when it starts, so a chat that `cd`s into one to run its tests still saves.
+- Paths are compared in one spelling, so a project folder reached through a symlink, or with a trailing slash, still records saves. Paths no longer go into regex, sed or find patterns.
+- Each chat writes its own line of a track's unsaved-work note, so chats writing at once can't lose each other's lines. A note from before this release is split up the first time it's used.
+- The hooks parse their input once, and the hook that runs around every shell command stops before parsing when the command doesn't name `STATE.md`: about 23 ms instead of 127.
+- Files being written go to `.state/tmp/`, which housekeeping empties, so one a killed run leaves doesn't stay.
+- `COMPACT_LIMIT` is now `TRACKSIDE_COMPACT_LIMIT`; the old name still works.
+- The docs, the comments and the hook tests were checked claim by claim: limits now say why they have their value, the live suite no longer cites the retired checklist's rows, and the hook tests ignore the settings and git configuration of the machine they run on.
+
+Not changed yet: several chats on one track still share one Current and one Next step. A plan for per-chat claims is ready and waits on its decisions. The first-message rebind stays until it's confirmed that no client needs it.
+
 ## 0.26.3 · 2026-11-24
 
 `/trackside:fresh` in the desktop app keeps the chat on its track again. The app clears a chat by starting it over as a new session, in a new process, as "startup" and without its title, so neither trackside's note at a clear nor the chat's name linked it to its track; the first message brought no name either. A cleared chat then started unbound, and its agent bound it to the track its first message seemed to fit (it picked `reviews/prs` for a code review on `fintech-toolkit/build`). trackside now links each desktop chat to its track by the app's id for the chat in the sidebar (`CLAUDE_CODE_HOST_SESSION_ID`), which a clear keeps, so the chat is back on its track before your first message. Unbinding carries over the same way, and renaming or closing a track updates the link.

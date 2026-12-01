@@ -4,7 +4,8 @@
 # changes. history: gives .trackside/ its own git history. Safe to run again.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-root=$(keep_root "${1:?project root}" "$PWD")
+proj=$(canon "${1:?project root}")
+root=$(keep_root "$proj" "$PWD")
 shift
 keep=$(keep_dir "$root")
 [ -d "$keep" ] || { echo "No trackside folder at $keep" >&2; exit 1; }
@@ -24,7 +25,8 @@ for what in "$@"; do
     history)
       [ -e "$keep/.git" ] && continue
       git -C "$keep" init -q || exit 1
-      if git -C "$keep" add -A && git -C "$keep" commit -q -m "Start trackside" 2>/dev/null; then
+      commit_keep "$keep" "Start trackside"
+      if git -C "$keep" rev-parse -q --verify HEAD >/dev/null 2>&1; then
         echo ".trackside/ has its own git history now."
       else
         echo ".trackside/ has its own git repo now; its first commit failed, so commit it once git is set up."

@@ -1,22 +1,51 @@
-# Shared by the hooks and the helper scripts. Sourced, not run. Functions that print paths use $root.
+# Shared by the hooks and the helper scripts. Sourced, not run. Functions that print paths use $root, and $proj, the
+# project folder the chat started in.
+
+ts_scripts=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 keep_dir() { printf '%s/.trackside' "$1"; }
+
+# canon <path>: the path with the symlinks in its folders resolved and no trailing slash, so two spellings of one file
+# compare equal. The folders that don't exist yet, as for a file about to be written, are kept as they are.
+canon() {
+  local p="$1" rest="" d orig
+  [ -n "$p" ] || return 0
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  orig=$p
+  while [ -n "$p" ] && [ ! -d "$p" ]; do
+    [[ "$p" == */* ]] || { printf '%s' "$orig"; return 0; }
+    rest="/${p##*/}$rest"
+    p="${p%/*}"
+  done
+  [ -n "$p" ] || p=/
+  d=$(CDPATH='' cd -P "$p" 2>/dev/null && pwd) || { printf '%s' "$orig"; return 0; }
+  d="${d%/}$rest"
+  printf '%s' "${d:-/}"
+}
 
 # keep_root <project dir> <working dir>: the folder whose .trackside/ to use: the project dir when it has one, or
 # else the nearest .trackside/ at or above the working dir, so a chat that works in another folder than the one it
 # started in still finds its trackside folder.
 keep_root() {
-  local d="$2"
-  if [ ! -d "$1/.trackside" ]; then
+  local p d
+  p=$(canon "$1")
+  if [ ! -d "$p/.trackside" ] && [ -n "${2:-}" ]; then
+    d=$(canon "$2")
     while [ -n "$d" ] && [ "$d" != / ]; do
       [ -d "$d/.trackside" ] && { printf '%s' "$d"; return; }
       d=$(dirname "$d")
     done
   fi
-  printf '%s' "$1"
+  printf '%s' "$p"
 }
 
-rel() { printf '%s' "${1#"$root"/}"; }
+# rel <path>: a path as the agent reads it: relative to the project folder when trackside's folder is in it, since
+# that's where the agent's tools resolve a relative path, and absolute when it's in a folder above.
+rel() { if [ "$root" = "${proj:-$root}" ]; then printf '%s' "${1#"$root"/}"; else printf '%s' "$1"; fi; }
+
+# state_tmp <keep>: where files are written before they're moved into place. Housekeeping empties it, so a file a killed
+# run leaves behind doesn't stay.
+state_tmp() { mkdir -p "$1/.state/tmp" 2>/dev/null && printf '%s/.state/tmp' "$1"; }
 
 # Names are single path segments starting with a letter or digit, so "../x" can't escape the trackside folder
 # and trackside's own folders (".state", "_archive") never count as features or tracks.
@@ -41,122 +70,216 @@ list_tracks() {
 
 # resolve_name <keep> <name>: the track a /trackside:start name means, as <feature>/<track>. Only the full name
 # counts: a bare track name doesn't say which feature it belongs to, and could mean another track once one is added.
-resolve_name() {
-  [[ "$2" == */* ]] || return 0
-  local f="${2%%/*}" t="${2#*/}"
-  valid_name "$f" && valid_name "$t" && [ -f "$1/$f/$t/STATE.md" ] && printf '%s/%s' "$f" "$t"
+resolve_name() { if track_exists "$1" "$2"; then printf '%s' "$2"; fi; return 0; }
+
+# track_exists <keep> <name>: true when <name> is a track's full name, <feature>/<track>.
+track_exists() { [[ "$2" == */* ]] && valid_name "${2%%/*}" && valid_name "${2#*/}" && [ -f "$1/$2/STATE.md" ]; }
+
+# A chat's binding is in track-<session id>: its track, or "off" once the user unbinds it, so that a compaction, a resume
+# or a /clear doesn't bind it again by its name. binding_of <keep> <session id> prints it. A track that no longer
+# exists, closed or moved by hand, counts as no binding, so every hook and script agrees the chat isn't on it.
+binding_of() {
+  local b
+  if ! b=$(cat "$1/.state/track-$2" 2>/dev/null); then
+    # A chat unbound before 0.27.0 has unbound-<session> instead. Housekeeping removes the last of those 30 days after
+    # that release, by 2027-01-01, and then this line can go.
+    [ ! -f "$1/.state/unbound-$2" ] || printf off
+    return 0
+  fi
+  if [ "$b" = off ] || track_exists "$1" "$b"; then printf '%s' "$b"; fi
   return 0
 }
 
-# bind_chat <keep> <session id> <name> [move]: binds the chat to the track and prints it. Returns 1 when the name
-# matches no track or several. Returns 2, printing the current track, when the chat has unsaved work on another
-# track: switching would leave that work to be saved into the wrong one. "move" says that work belongs to the new
-# track, so it moves with the chat and the old track's note about it goes.
+# valid_binding <keep> <value>: the value when it's "off" or a track's full name.
+valid_binding() { if [ "$2" = off ] || track_exists "$1" "$2"; then printf '%s' "$2"; fi; return 0; }
+
+# chat_binding <keep> <session id> <title> [process id after a /clear]: the binding of a chat that starts: its own, else
+# the one the chat a /clear just ended handed over, else its desktop app chat's, else the one remembered for its title,
+# else the track its title names. Prints a track, "off" or nothing. It only reads, so the SessionStart hooks, which run
+# in parallel, agree on it.
+chat_binding() {
+  local b
+  b=$(binding_of "$1" "$2")
+  [ -n "$b" ] || [ -z "${4:-}" ] || b=$(valid_binding "$1" "$(cleared_note "$1" "$4")")
+  [ -n "$b" ] || b=$(valid_binding "$1" "$(host_value "$1")")
+  [ -n "$b" ] || [ -z "$3" ] || b=$(valid_binding "$1" "$(named_track "$1" "$3")")
+  [ -n "$b" ] || ! track_exists "$1" "$3" || b="$3"
+  printf '%s' "$b"
+}
+
+# set_binding <keep> <session id> <track|off>: records the binding under every key a later session of the chat may come
+# with: its session id, its title and its desktop app chat.
+set_binding() {
+  rm -f "${1:?}/.state/unbound-${2:?}"
+  printf '%s\n' "$3" > "$1/.state/track-$2"
+  title_map "$1" "$2" "$3"
+  host_map "$1" "$3"
+}
+
+# A chat's other files in .state/ are named <kind>-<session id>. chat_reset <keep> <session id> <group>... removes groups:
+#   track: what the chat has on its track: the save requests (nudged, owed), the gap a reload asked it to fill (gap), the
+#          Inbox it last saw (inbox) and an open offer of a name (rename, rename-shown).
+#   work:  its unsaved work and when it last saved (dirty, saved).
+#   cycle: what starts over when the chat is cleared or compacted for /trackside:fresh: its compactions, the last offer of
+#          a fresh chat and the judge's runs and finding (compactions, offered, judged, health).
+chat_reset() {
+  local st="$1/.state" sid="$2" g k ks
+  shift 2
+  for g in "$@"; do
+    case "$g" in
+      track) ks="nudged owed gap inbox rename rename-shown" ;;
+      work) ks="dirty saved" ;;
+      cycle) ks="compactions offered judged health" ;;
+      *) continue ;;
+    esac
+    for k in $ks; do rm -f "${st:?}/$k-${sid:?}"; done
+  done
+}
+
+# bind_chat <keep> <session id> <name> [move]: binds the chat to the track and prints it. Returns 1 when the name isn't a
+# track's full name. Returns 2, printing the current track, when the chat has unsaved work on another track: switching
+# would leave that work to be saved into the wrong one. "move" says that work belongs to the new track, so it moves
+# with the chat and the old track's note about it goes.
 bind_chat() {
   local target before
   target=$(resolve_name "$1" "$3")
   [ -n "$target" ] || return 1
-  before=$(cat "$1/.state/track-$2" 2>/dev/null || true)
+  before=$(binding_of "$1" "$2")
+  [ "$before" != off ] || before=""
   if [ -n "$before" ] && [ "$before" != "$target" ] && [ -f "$1/.state/dirty-$2" ] && [ "${4:-}" != move ]; then
     printf '%s' "$before"
     return 2
   fi
-  # A reminder, an unbinding note or an offer of a name left from before no longer applies once the chat is on another
-  # track.
   if [ "$before" != "$target" ]; then
-    rm -f "$1/.state/nudged-$2" "$1/.state/off-$2" "$1/.state/owed-$2" "$1/.state/rename-$2" "$1/.state/rename-shown-$2"
-    [ -z "$before" ] || note_drop "$(note_file "$1" "$before")" "$2"
+    chat_reset "$1" "$2" track
+    [ -z "$before" ] || note_drop "$1" "$before" "$2"
   fi
-  rm -f "$1/.state/unbound-$2"
-  printf '%s\n' "$target" > "$1/.state/track-$2"
-  title_map "$1" "$2" "$target"
-  host_map "$1" "$target"
+  set_binding "$1" "$2" "$target"
   printf '%s' "$target"
 }
 
-# title_map <keep> <session id> <track|off>: remembers the track the chat's title is on, whatever the title, so a fork or
-# a cleared chat with that title follows where the user left it, a track's name included.
-title_map() {
-  local t
-  t=$(cat "$1/.state/seen-$2" 2>/dev/null)
-  [ -n "$t" ] && [[ "$t" != *" (unbound)" ]] && map_name "$1" "$t" "$3"
-  return 0
-}
-
-# unbind_chat <keep> <session id>: unbinds the chat, dropping its unsaved-work marker and its line in the track's
-# note, and prints the track it was on. unbound-<session> keeps a compaction or resume from rebinding it by its name,
-# and end.sh hands "off" to the chat a /clear starts.
+# unbind_chat <keep> <session id> [closed]: unbinds the chat, dropping its unsaved work, and prints the track it was on,
+# if any. The binding becomes "off", so trackside doesn't bind the chat on its own again. With "closed", for a chat
+# whose track was closed, the binding is only removed: the user didn't turn tracks down for that chat.
 unbind_chat() {
   local before
-  before=$(cat "$1/.state/track-$2" 2>/dev/null || true)
-  [ -n "$before" ] || return 0
-  note_drop "$(note_file "$1" "$before")" "$2"
-  rm -f "$1/.state/track-$2" "$1/.state/dirty-$2" "$1/.state/saved-$2" "$1/.state/nudged-$2" "$1/.state/owed-$2" \
-    "$1/.state/rename-$2" "$1/.state/rename-shown-$2"
-  touch "$1/.state/unbound-$2"
-  title_map "$1" "$2" off
-  host_map "$1" off
+  before=$(binding_of "$1" "$2")
+  [ "$before" != off ] || before=""
+  [ -z "$before" ] || note_drop "$1" "$before" "$2"
+  chat_reset "$1" "$2" track work
+  if [ "${3:-}" = closed ]; then
+    rm -f "${1:?}/.state/track-${2:?}"
+  else
+    set_binding "$1" "$2" off
+  fi
   printf '%s' "$before"
 }
 
-# A /clear starts a new session with no link to the one it ends, except that both run in the same Claude Code process,
-# whose id a hook sees as $PPID. end.sh leaves cleared-<process id>: the track, or "off" when the user unbound the chat.
-# cleared_note <keep> <process id> prints it while it's under a minute old, so the note of an earlier clear in the same
-# process can't apply.
+# title_map <keep> <session id> <track|off>: remembers the binding for the chat's title, whatever the title, so a fork, or a
+# chat a /clear starts with that title, follows where the user left it.
+title_map() {
+  local t
+  t=$(cat "$1/.state/seen-$2" 2>/dev/null)
+  [ -z "$t" ] || map_name "$1" "$t" "$3"
+  return 0
+}
+
+# A /clear starts a new session with no link to the one it ends, except that in the terminal both run in the same Claude
+# Code process, whose id a hook sees as $PPID. end.sh leaves cleared-<process id> with the binding. cleared_note <keep>
+# <process id> prints it while it's under a minute old: the next session starts within seconds, and the note of an
+# earlier clear in the same process must not apply.
 cleared_note() {
   local f="$1/.state/cleared-$2"
   [ -n "$2" ] && [ -n "$(find "$f" -mmin -1 2>/dev/null)" ] && cat "$f"
+  return 0
 }
 
-# trackside links a desktop app chat to its track by the app's id for the chat in its sidebar,
-# CLAUDE_CODE_HOST_SESSION_ID, because clearing it there was seen (2026-11-24) to start a new session in a new process,
-# as "startup" and without its title, while the id stayed the same. host-<id> holds the track that chat is on, or "off"
-# when the user unbound it. host_file <keep> prints its path, when there's an id.
+# In the desktop app, clearing a chat was seen (2026-11-24) to start a new session in a new process, with no title,
+# while the app's id for the chat in its sidebar, CLAUDE_CODE_HOST_SESSION_ID, stayed the same. So trackside also keeps
+# a desktop chat's binding under that id, in host-<id>: the binding (empty while the chat has none), and the process id
+# and start time of the Claude Code session holding the link. A claude started from inside the chat inherits the id, so
+# it neither reads nor changes the link while the session holding it is alive and one of its ancestors; the start time
+# tells a live holder from a later process that got its id. Only hooks write the link, since only a hook knows its
+# session's process ($claude_pid): SessionStart claims it, and the Stop hook rewrites it at the end of each turn, so a
+# binding a script changed reaches it before the chat can be cleared.
 host_file() {
   local h="${CLAUDE_CODE_HOST_SESSION_ID:-}"
   [[ "$h" =~ ^[A-Za-z0-9._-]+$ ]] && printf '%s/.state/host-%s' "$1" "$h"
 }
-# host_map <keep> <track|off>
-host_map() {
-  local f
-  f=$(host_file "$1") || return 0
-  printf '%s\n' "$2" > "$f"
+
+# host_mine <keep>: true when this session ($claude_pid) may read and change its desktop chat's link: the chat has an id,
+# and no session holds the link or the one holding it isn't an ancestor of this one. A process tree is a few levels
+# deep, so the walk stops early.
+host_mine() {
+  local f holder started p i
+  f=$(host_file "$1") && [ -n "${claude_pid:-}" ] || return 1
+  # cut, not read: read drops an empty first field, as a chat with no binding writes.
+  holder=$(cut -f2 "$f" 2>/dev/null)
+  started=$(cut -f3 "$f" 2>/dev/null)
+  [[ "${holder:-}" =~ ^[0-9]+$ ]] && [ "$holder" != "$claude_pid" ] || return 0
+  [ "$(ps -o lstart= -p "$holder" 2>/dev/null)" = "${started:-}" ] || return 0
+  p=$claude_pid
+  for i in 1 2 3 4 5 6 7 8; do
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+    [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] || return 0
+    [ "$p" != "$holder" ] || return 1
+  done
+  return 0
 }
 
-# name_offer <keep> <session id> <name>: <name>, or, when another chat has it, "<name> · 2" or the next number no chat
-# has. A chat's name is the title trackside last saw for it (seen-<session>); a chat bound before trackside offered names
-# and recorded titles counts as named after its track, as trackside named chats then. Prints nothing when this chat
-# already has <name>.
+# host_value <keep>, host_map <keep> <track|off>: read and write this session's desktop chat link.
+host_value() { host_mine "$1" && cut -f1 "$(host_file "$1")" 2>/dev/null; return 0; }
+host_map() {
+  host_mine "$1" || return 0
+  printf '%s\t%s\t%s\n' "$2" "$claude_pid" "$(ps -o lstart= -p "$claude_pid" 2>/dev/null)" > "$(host_file "$1")"
+}
+
+# Naming. trackside never renames a chat on its own: the first time a chat is bound, and when it moves to another track
+# while it still has the name offered for the track it leaves, the user is offered the track's name, numbered when
+# another chat has it. seen-<session> is the chat's title as trackside last saw it, name-asked-<session> the track whose
+# name it was last offered (or that it started on), and rename-<session> an open offer, which the user sees once
+# (rename-shown-<session>) and can take only with the next message.
+
+# name_offer <keep> <session id> <name> [fork]: <name>, or "<name> · N" with the lowest N that no other chat has as its
+# title or in an open offer. Prints nothing when this chat already has <name>, unless it's a fork, which has its
+# parent's.
 name_offer() {
-  local st="$1/.state" want="$3" n=1 s
-  [ "$(cat "$st/seen-$2" 2>/dev/null)" != "$want" ] || return 0
-  while :; do
-    s=$( { grep -lxF -- "$want" "$st"/seen-* 2>/dev/null
-           [ "$n" != 1 ] || ! keep_title "$3" || grep -lxF -- "$want" "$st"/track-* 2>/dev/null | while IFS= read -r f; do
-             f=${f##*/track-}; [ -f "$st/seen-$f" ] || [ -f "$st/name-$f" ] || [ -f "$st/name-asked-$f" ] || printf 'track-%s\n' "$f"; done
-         } | sed 's#.*/##' | grep -vx -e "seen-$2" -e "track-$2" | head -1)
-    [ -n "$s" ] || { printf '%s' "$want"; return 0; }
-    n=$((n + 1)); want="$3 · $n"
+  local st="$1/.state" want="$3" n=1
+  [ -n "${4:-}" ] || [ "$(cat "$st/seen-$2" 2>/dev/null)" != "$want" ] || return 0
+  while [ -n "$(others_with "$st" "$2" "$want" seen- rename-)" ]; do
+    n=$((n + 1))
+    want="$3 · $n"
+  done
+  printf '%s' "$want"
+}
+
+# others_with <state dir> <session id> <name> <kind>...: the files of the given kinds, other chats' only, that hold exactly
+# <name>. A kind with no files at all makes grep fail, and the hooks run with pipefail, so its status is ignored.
+others_with() {
+  local st="$1" sid="$2" name="$3" k
+  shift 3
+  for k in "$@"; do
+    { grep -lxF -- "$name" "$st/$k"* 2>/dev/null || :; } | { grep -vxF -e "$st/$k$sid" || :; }
   done
 }
 
-# offer_name <keep> <session id> <track before> <track>: when a chat moves to a track it wasn't offered before, the first
-# time it's bound or while its name is still the one offered for another track, leaves the name to offer in
-# rename-<session> and records the track in name-asked-<session>, so a declined offer isn't made again. The prompt hook
-# takes the offer on the user's "rename". It carries over /clear (cleared_note).
+# offer_name <keep> <session id> <track before> <track>: records the offer of <track>'s name when the chat moves to a
+# track it wasn't offered: the first time it's bound, or while its title is still the name of the track it was offered
+# last. Returns 1 when there's nothing to offer.
 offer_name() {
-  local st="$1/.state" cur want
+  local st="$1/.state" asked cur want
   [ "$3" != "$4" ] && names_chats "$1" "$4" || return 1
   if [ -f "$st/name-asked-$2" ]; then
-    [ "$(cat "$st/name-asked-$2")" != "$4" ] || return 1
-    cur=$(cat "$st/seen-$2" 2>/dev/null); cur=${cur% · [0-9]*}
-    [ "$cur" != "$4" ] && keep_title "$cur" && [[ "$cur" != *" (unbound)" ]] || return 1
+    asked=$(cat "$st/name-asked-$2")
+    cur=$(cat "$st/seen-$2" 2>/dev/null)
+    cur=${cur% · [0-9]*}
+    [ "$asked" != "$4" ] && [ "$cur" = "$asked" ] || return 1
   fi
   printf '%s\n' "$4" > "$st/name-asked-$2"
   want=$(name_offer "$1" "$2" "$4")
   [ -n "$want" ] || return 1
   printf '%s\n' "$want" > "$st/rename-$2"
-  rm -f "$st/rename-shown-$2"
+  rm -f "${st:?}/rename-shown-${2:?}"
 }
 
 # offer_line <keep> <session id>: the line that offers the chat the name in rename-<session>, saying, when it's
@@ -167,7 +290,7 @@ offer_line() {
   [ -n "$want" ] || return 0
   base=${want% · [0-9]*}
   cur=$(cat "$st/seen-$2" 2>/dev/null)
-  [ -n "$cur" ] && grep -lxF -- "$cur" "$st"/seen-* 2>/dev/null | grep -qvx "$st/seen-$2" && base=$cur
+  [ -z "$cur" ] || [ -z "$(others_with "$st" "$2" "$cur" seen-)" ] || base=$cur
   if [ "$base" != "$want" ]; then
     printf 'reply rename to name this chat "%s" (another chat has "%s"). Otherwise it keeps its name.' "$want" "$base"
   else
@@ -175,23 +298,10 @@ offer_line() {
   fi
 }
 
-# A name the user gave a chat survives /clear, so it can stand in for the track name in the title: trackside records
-# each chat's own name as SessionStart reports it, remembers which track that name is on, and leaves the name be.
-
-# keep_title <title>: true for a title trackside set itself, a track name or one marked unbound.
-keep_title() {
-  [[ "$1" == *" (unbound)" ]] && return 0
-  [[ "$1" == */* ]] && valid_name "${1%%/*}" && valid_name "${1#*/}"
-}
-
-# name_file <keep> <name>: where trackside remembers the track a chat with this name is on.
+# name_file <keep> <title>: where trackside remembers the binding of a chat with this title.
 name_file() { printf '%s/.state/named-%s' "$1" "$(printf '%s' "$2" | cksum | tr ' ' '-')"; }
 
-# chat_name <keep> <session id>: the chat's own name, if the user gave it one.
-chat_name() { cat "$1/.state/name-$2" 2>/dev/null || true; }
-
-# map_name <keep> <name> <track>, named_track <keep> <name>. A chat the user unbound is mapped to "off", which
-# no track can be named, so it isn't bound on its own again after /clear.
+# map_name <keep> <title> <track|off>, named_track <keep> <title>.
 map_name() { [ -z "$2" ] || printf '%s\n' "$3" > "$(name_file "$1" "$2")"; }
 named_track() { [ -z "$2" ] || cat "$(name_file "$1" "$2")" 2>/dev/null || true; }
 
@@ -212,44 +322,70 @@ save_due() {
   [ "$mins" = 0 ] || [ ! -f "$1/saved-$2" ] || [ -n "$(find "$1/saved-$2" -mmin +"$mins" 2>/dev/null)" ]
 }
 
-# A track's unsaved-work note (<stamp>.unsaved) has one line per chat with work STATE.md doesn't have yet:
-# date, session id, "-" while the chat is open or "ended", and the time in seconds. Notes from older versions have only
-# the date, or no seconds.
-note_file() { printf '%s.unsaved' "$(stamp_file "$1" "$2")"; }
+# mark_work <state dir> <session id> <edit|research>: records unsaved work of that kind. Edits can be rebuilt from git
+# and the code; research (web pages, searches, subagents) can't.
+mark_work() { grep -qx "$3" "$1/dirty-$2" 2>/dev/null || printf '%s\n' "$3" >> "$1/dirty-$2"; }
 
-# note_set <note> <session id> <-|ended>: writes or replaces this chat's line.
+# A track's unsaved-work note is a folder in .state/, unsaved-<feature>@<track>/, with a file per chat that has work
+# STATE.md doesn't have yet. Each file is one line: the date, the session id, "-" while the chat is open or "ended", the
+# time in seconds and the kinds of work, comma-separated. Each chat writes and removes only its own file, so chats
+# writing at once can't lose each other's lines.
+note_dir() {
+  local d old f
+  d="$1/.state/unsaved-${2%%/*}@${2#*/}"
+  # A note from before 0.27.0 is one file for the track; it's split into the folder the first time it's used.
+  old="$(stamp_file "$1" "$2").unsaved"
+  if [ -f "$old" ] && mkdir -p "$d" 2>/dev/null; then
+    awk -F'\t' -v d="$d" '{ s = ($2 ~ /^[A-Za-z0-9._-]+$/) ? $2 : "old-" NR; f = d "/" s
+      printf "%s\t%s\t%s\t%s\tedit\n", $1, s, ($4 == "" ? "ended" : $3), ($4 == "" ? 0 : $4) > f; close(f) }' "$old" &&
+      rm -f "${old:?}"
+  fi
+  printf '%s' "$d"
+}
+
+# note_set <keep> <track> <session id> <-|ended>: writes or replaces this chat's line.
 note_set() {
-  local tmp
-  tmp=$(mktemp "$1.XXXXXX") || return 0
-  { [ ! -f "$1" ] || awk -F'\t' -v s="$2" '$2 != s' "$1"
-    printf '%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%d\ %H:%M)" "$2" "$3" "$(date +%s)"; } > "$tmp" && mv "$tmp" "$1"
+  local d tmp kinds
+  d=$(note_dir "$1" "$2")
+  mkdir -p "$d" 2>/dev/null || return 0
+  kinds=$(grep -xE 'edit|research' "$1/.state/dirty-$3" 2>/dev/null | sort -u | paste -sd, -)
+  tmp=$(mktemp "$(state_tmp "$1")/note.XXXXXX") || return 0
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%d\ %H:%M)" "$3" "$4" "$(date +%s)" "${kinds:-edit}" > "$tmp" && mv "$tmp" "$d/$3"
 }
 
-# note_drop <note> <session id|left>: removes this chat's line, or with "left" the lines of chats that left work
-# behind; the file goes when no line is left.
-note_drop() {
-  local tmp
-  [ -f "$1" ] || return 0
-  tmp=$(mktemp "$1.XXXXXX") || return 0
-  if [ "$2" = left ]; then note_lines "$1" open > "$tmp"; else awk -F'\t' -v s="$2" '$2 != s' "$1" > "$tmp"; fi
-  if [ -s "$tmp" ]; then mv "$tmp" "$1"; else rm -f "$tmp" "$1"; fi
-}
-
-# note_lines <note> <left|open>: the lines of chats that left work behind (ended, older than a day, or from an older
-# version that named no chat), or the others. A line without seconds is aged by the file.
+# note_lines <keep> <track> <left|open>: the lines of chats that left work behind (ended, or no turn for a day, after
+# which a chat left open is most likely forgotten), or the others.
 note_lines() {
-  local old=0
-  [ -z "$(find "$1" -mmin +1440 2>/dev/null)" ] || old=1
-  awk -F'\t' -v now="$(date +%s)" -v old="$old" -v want="$2" \
-    '{ left = ($2 == "" || $3 == "ended" || ($4 == "" && old) || ($4 != "" && now - $4 > 86400)) }
-     (want == "left") == left' "$1" 2>/dev/null
+  local d
+  d=$(note_dir "$1" "$2")
+  [ -d "$d" ] || return 0
+  find "$d" -type f -exec cat {} + 2>/dev/null |
+    awk -F'\t' -v now="$(date +%s)" -v want="$3" '{ left = ($3 == "ended" || now - $4 > 86400) } (want == "left") == left'
+}
+
+# note_drop <keep> <track> <session id|left>: removes this chat's line, or with "left" the lines of chats that left work
+# behind. The folder goes with its last line.
+note_drop() {
+  local d s
+  d=$(note_dir "$1" "$2")
+  [ -d "$d" ] || return 0
+  if [ "$3" = left ]; then
+    note_lines "$1" "$2" left | cut -f2 | while IFS= read -r s; do
+      [[ "$s" =~ ^[A-Za-z0-9._-]+$ ]] && rm -f "${d:?}/$s"
+    done
+  else
+    rm -f "${d:?}/${3:?}"
+  fi
+  rmdir "$d" 2>/dev/null
+  return 0
 }
 
 compactions() { local c; c=$(cat "$1/compactions-$2" 2>/dev/null); [[ "$c" =~ ^[0-9]+$ ]] && echo "$c" || echo 0; }
 
 # context_usage <transcript>: "<tokens> <model> <compaction size>" for the main chat, read from the end of its
 # transcript: the context its last reply was sent with, its model, and the size at which it last compacted on its own
-# (0 when that isn't in the last 3 MB). Prints nothing when no reply is.
+# (0 when that isn't in the last 3 MB). Prints nothing when no reply is. Transcripts reach tens of megabytes, and this
+# runs at every message, so it reads only the end, which holds the last reply many times over.
 context_usage() {
   [ -f "$1" ] || return 0
   tail -c 3000000 "$1" 2>/dev/null | grep -E '"type":"assistant"|"subtype":"compact_boundary"' |
@@ -261,29 +397,38 @@ context_usage() {
         end' 2>/dev/null
 }
 
-# compact_point <state dir> <model>: the context size at which this model's chats compact on their own:
-# CLAUDE_CODE_AUTO_COMPACT_WINDOW when it holds a value Claude Code accepts, else the largest size trackside has seen
-# one compact at, since an idle compaction can run well below it. Prints nothing until then.
+# min_window: the smallest context size trackside treats as where a chat compacts, from a compaction it saw or from
+# CLAUDE_CODE_AUTO_COMPACT_WINDOW. An automatic compaction far below the windows Claude Code runs with wasn't the window
+# filling up, and a window setting that small would have the offer of a fresh chat come almost at once.
+min_window=100000
+
+# compact_point <state dir> <model> [this chat's last compaction size]: the context size at which the chat compacts on its
+# own: CLAUDE_CODE_AUTO_COMPACT_WINDOW when it holds a value Claude Code accepts, else the size this chat last compacted
+# at on its own, else the largest one trackside has seen for the model. A chat's own size comes first because one model
+# runs with windows of different sizes. Prints nothing until one is known.
 compact_point() {
   local w="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}"
-  if [[ "$w" =~ ^[0-9]+$ ]] && [ "$w" -ge 100000 ]; then echo "$w"; return; fi
+  if [[ "$w" =~ ^[0-9]+$ ]] && [ "$w" -ge "$min_window" ]; then echo "$w"; return; fi
+  if [[ "${3:-}" =~ ^[0-9]+$ ]] && [ "$3" -ge "$min_window" ]; then echo "$3"; return; fi
   cat "$1/limit-$2" 2>/dev/null || true
 }
 
-# size_due <state dir> <session id> <tokens> <model>: true once the chat has compacted COMPACT_LIMIT times (default 2),
-# or its context has reached TRACKSIDE_OFFER_PERCENT (default 90) of where its model compacts.
+# size_due <state dir> <session id> <tokens> <model> [this chat's last compaction size]: true once the chat has compacted
+# TRACKSIDE_COMPACT_LIMIT times (default 2), or its context has reached TRACKSIDE_OFFER_PERCENT (default 90) of where it
+# compacts. COMPACT_LIMIT, the setting's name before 0.27.0, still works.
 size_due() {
-  local lim="${COMPACT_LIMIT:-2}" pct="${TRACKSIDE_OFFER_PERCENT:-90}" cp
+  local lim="${TRACKSIDE_COMPACT_LIMIT:-${COMPACT_LIMIT:-2}}" pct="${TRACKSIDE_OFFER_PERCENT:-90}" cp
   [[ "$lim" =~ ^[0-9]+$ ]] || lim=2
   [[ "$pct" =~ ^[0-9]+$ ]] || pct=90
   [ "$(compactions "$1" "$2")" -ge "$lim" ] && return 0
-  cp=$(compact_point "$1" "$4")
+  cp=$(compact_point "$1" "$4" "${5:-}")
   [[ "$cp" =~ ^[0-9]+$ ]] && [[ "$3" =~ ^[0-9]+$ ]] && [ $(( $3 * 100 )) -ge $(( cp * pct )) ]
 }
 
 # chat_messages <transcript>: the main chat's last 20 messages, one JSON object each, {r: USER or ASSISTANT, x: its
 # text, cut at 1500 characters}, without tool calls, tool output, summaries, background-task notices or context hooks
-# added.
+# added. That's the recent discussion the judge checks, in about 30K characters at most, which keeps its run on a small
+# model cheap.
 chat_messages() {
   tail -c 3000000 "$1" 2>/dev/null | jq -R -c 'fromjson?
     | select((.type == "user" or .type == "assistant") and .isSidechain != true and .isMeta != true and .isCompactSummary != true)
@@ -317,6 +462,26 @@ section_line() {
 }
 
 current_line() { section_line "$1" Current; }
+
+# inbox_lines <STATE.md>: the entries under its Inbox heading, without comments and blank lines.
+inbox_lines() { section "$1" Inbox | grep -vE '^[[:space:]]*(<!--.*-->)?[[:space:]]*$'; return 0; }
+
+# inbox_seen <keep> <session id> <track>: records the Inbox as the chat saw it, at a reload, a bind and its own saves,
+# after a line with STATE.md's checksum then.
+inbox_seen() { { cksum < "$1/$3/STATE.md"; inbox_lines "$1/$3/STATE.md"; } > "$1/.state/inbox-$2" 2>/dev/null; return 0; }
+
+# inbox_new <keep> <session id> <track>: the Inbox entries added since the chat last saw it, which then count as seen.
+# The Inbox is read only when STATE.md's checksum changed since; its time can't tell, being in whole seconds.
+inbox_new() {
+  local f="$1/.state/inbox-$2" s="$1/$3/STATE.md" now sum
+  [ -f "$f" ] || return 0
+  sum=$(cksum < "$s" 2>/dev/null)
+  [ "$sum" != "$(head -1 "$f")" ] || return 0
+  now=$(inbox_lines "$s")
+  printf '%s\n' "$now" | { grep -vxF -f <(tail -n +2 "$f") || :; } | { grep . || :; }
+  { printf '%s\n' "$sum"; printf '%s\n' "$now"; } > "$f"
+  return 0
+}
 
 # age_days <file>: whole days since the file last changed.
 age_days() {
@@ -352,6 +517,23 @@ track_rows() {
 listed() {
   awk -v l="**$2:**" 'index($0, l) { c = 1; print; next } c && /^[[:space:]]*-/ { print; next } { c = 0 }' "$1" 2>/dev/null \
     | grep -oE '`[^`]+`' | tr -d '`'
+}
+
+# listed_at <file> <label> <base> <kind>: listed's entries, one per line as "<entry>\t<section>\t<base>\t<kind>", where
+# <section> is the heading an entry names after it, as in "`NOTES.md` § Summary", or "-".
+listed_at() {
+  awk -v l="**$2:**" 'index($0, l) { c = 1; print; next } c && /^[[:space:]]*-/ { print; next } { c = 0 }' "$1" 2>/dev/null |
+    awk -v base="$3" -v kind="$4" '{
+      line = $0
+      while (match(line, /`[^`]+`/)) {
+        p = substr(line, RSTART + 1, RLENGTH - 2); line = substr(line, RSTART + RLENGTH); sect = "-"
+        if (match(line, /^[ \t]*§[ \t]*/)) {
+          rest = substr(line, RLENGTH + 1); sub(/[(;,`].*/, "", rest); sub(/[ \t]+$/, "", rest)
+          if (rest != "") sect = rest
+        }
+        print p "\t" sect "\t" base "\t" kind
+      }
+    }'
 }
 
 # source_docs <keep> <feature>: the feature's source docs that exist, and its DECISIONS.md, relative to $root.
@@ -398,13 +580,15 @@ doc_index() {
   rm -r "${d:?}"
 }
 
-# repos_of <FEATURE.md>: the folders on its "Repos:" line, or "." for the project root.
+# repos_of <FEATURE.md>: the folders on its "Repos:" line, one per comma-separated entry, or "." for the project root
+# when there's no such line. An entry is its first word, so a note after it, such as "docs (the local dev docs)", isn't
+# part of the folder. "none" or "-" means the feature has no repos.
 repos_of() {
   local line
   line=$(grep -m1 -iE '^[-*[:space:]]*(\*\*)?repos:' "$1" 2>/dev/null \
-    | sed -E 's/^[^:]*:[[:space:]]*(\*\*)?[[:space:]]*//; s/`//g')
+    | sed -E 's/^[^:]*:[[:space:]]*(\*\*)?[[:space:]]*//; s/`//g; s/\([^)]*\)//g')
   [ -n "$line" ] || line="."
-  printf '%s\n' "$line" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s#/$##' | grep -v '^$'
+  printf '%s\n' "$line" | tr ',' '\n' | awk '{ sub(/\/+$/, "", $1) } $1 != "" && tolower($1) != "none" && $1 != "-" { print $1 }'
 }
 
 # The reload. Claude Code caps each hook's output at 10,000 characters, measured hook by hook, so the
@@ -412,49 +596,24 @@ repos_of() {
 # LESSONS.md after it on a track whose items start clean. Each part stays under reload_budget, counted in bytes (never
 # fewer than characters); cuts fall at line ends, and a file that doesn't fit loses whole sections, which are named.
 hook_limit=10000
+# The budgets count the files' sections; the 700 bytes left are for what they don't count: each file's title line, the
+# notes on what was left out and the line that introduces the state.
 reload_budget=$(( hook_limit - 700 ))
 # An output still over cut_over is cut to cut_to, which leaves room for the line that says so.
 cut_over=$(( hook_limit - 200 ))
 cut_to=$(( hook_limit - 400 ))
-
-# chat_binding <keep> <session id> <title> [process id after /clear]: the track a starting chat is on: its binding,
-# else the track of the chat a /clear just ended, else the track of its desktop app chat, else the track remembered for
-# its title, else the track its title names. Reads only, so the reload hooks, which run in parallel, agree on it.
-chat_binding() {
-  local b named c
-  b=$(cat "$1/.state/track-$2" 2>/dev/null || true)
-  [ -n "$b" ] || [ ! -f "$1/.state/unbound-$2" ] || return 0
-  # The chat this one cleared, when the hook passes the process id after a /clear.
-  if [ -z "$b" ] && [ -n "${4:-}" ]; then
-    c=$(cleared_note "$1" "$4")
-    [ "$c" != off ] || return 0
-    [ -n "$c" ] && [ -f "$1/$c/STATE.md" ] && b="$c"
-  fi
-  # The desktop app's chat this session belongs to.
-  if [ -z "$b" ] && c=$(host_file "$1") && [ -f "$c" ]; then
-    c=$(cat "$c")
-    [ "$c" != off ] || return 0
-    [ -f "$1/$c/STATE.md" ] && b="$c"
-  fi
-  # Where the user last left a chat with this title (title_map) comes before the track a title names, so a chat that
-  # took a track's name and then left the track doesn't go back to it.
-  if [ -z "$b" ] && [ -n "$3" ] && [[ "$3" != *" (unbound)" ]]; then
-    named=$(named_track "$1" "$3")
-    [ "$named" != off ] || return 0
-    [ -n "$named" ] && [ -f "$1/$named/STATE.md" ] && b="$named"
-  fi
-  if [ -z "$b" ] && [[ "$3" == */* ]] && valid_name "${3%%/*}" && valid_name "${3#*/}" && [ -f "$1/$3/STATE.md" ]; then
-    b="$3"
-  fi
-  printf '%s' "$b"
-}
+# The room a section cut short keeps for the line that says so.
+cut_note=200
 
 _emit_add() { o+="$1"$'\n'; }
 
-# emit_file <title> <file> <budget> [sections that always load...]: the file under a "=== <title> ===" line, whole when
-# it fits the budget, else its sections in order while they fit, the listed ones always, and a line naming the rest.
+# emit_file <title> <file> <budget> [sections that always load, most important first...]: the file under a
+# "=== <title> ===" line, whole when it fits the budget. Otherwise the listed sections come first, in the order given,
+# each in the room the ones before it left, so when they don't all fit, the last ones are cut short at a line end and
+# the first ones never are. The other sections follow in file order while they fit, and a line names the ones left out.
+# Sections print in the file's order.
 emit_file() {
-  local title="$1" f="$2" b="$3" o="" i n used size pre left want name s e
+  local title="$1" f="$2" b="$3" o="" i n used size pre left want name s e room
   local -a names starts ends inc
   shift 3
   _emit_add ""
@@ -475,27 +634,37 @@ emit_file() {
   pre=""
   [ "${starts[0]}" -gt 1 ] && pre=$(sed -n "1,$(( starts[0] - 1 ))p" "$f")
   used=$(bytes "$pre")
+  # inc: 0 leaves the section out, -1 loads all of it, and a positive number loads that many bytes of it.
   for want in "$@"; do
     for ((i = 0; i < n; i++)); do
-      [ "${names[$i]}" = "$want" ] || continue
+      [ "${names[$i]}" = "$want" ] && [ "${inc[$i]}" = 0 ] || continue
       size=$(sed -n "${starts[$i]},${ends[$i]}p" "$f" | wc -c)
-      inc[$i]=1
-      used=$(( used + size ))
+      if [ $(( used + size )) -le "$b" ]; then
+        inc[$i]=-1
+        used=$(( used + size ))
+      else
+        room=$(( b - used - cut_note ))
+        inc[$i]=$(( room > 1 ? room : 1 ))
+        used=$b
+      fi
     done
   done
   for ((i = 0; i < n; i++)); do
-    [ "${inc[$i]}" = 1 ] && continue
+    [ "${inc[$i]}" = 0 ] || continue
     size=$(sed -n "${starts[$i]},${ends[$i]}p" "$f" | wc -c)
     if [ $(( used + size )) -le "$b" ]; then
-      inc[$i]=1
+      inc[$i]=-1
       used=$(( used + size ))
     fi
   done
   [ -n "$pre" ] && _emit_add "$pre"
   left=""
   for ((i = 0; i < n; i++)); do
-    if [ "${inc[$i]}" = 1 ]; then
+    if [ "${inc[$i]}" = -1 ]; then
       _emit_add "$(sed -n "${starts[$i]},${ends[$i]}p" "$f")"
+    elif [ "${inc[$i]}" -gt 0 ]; then
+      _emit_add "$(sed -n "${starts[$i]},${ends[$i]}p" "$f" | lines_within "${inc[$i]}")"
+      _emit_add "[Cut short to stay under the hook output limit: ${names[$i]}. Read $(rel "$f") for the rest of it.]"
     else
       left="${left:+$left, }${names[$i]}"
     fi
@@ -521,8 +690,8 @@ reload_files() {
   emit_file "CONTEXT.md" "$tdir/CONTEXT.md" $(( room - $(bytes "$a") - 100 ))
 }
 
-# reload_state <keep> <track>: the second reload output. STATE.md comes first, so a last-resort cut can't take its
-# Current and Next step; the room LESSONS.md needs, up to half, is held back from STATE.md's budget instead.
+# reload_state <keep> <track>: the second reload output: STATE.md, whose Current and Next step always load, and then its
+# Inbox, cut short if it has to be; the room LESSONS.md needs, up to half, is held back from STATE.md's budget.
 reload_state() {
   local tdir="$1/$2" last held=0 o
   last="$tdir/STATE.md"
@@ -532,7 +701,7 @@ reload_state() {
     [ "$held" -le $(( reload_budget / 2 )) ] || held=$(( reload_budget / 2 ))
   fi
   o="The state of $2, the track this chat is on:"$'\n'
-  o+="$(emit_file "STATE.md" "$tdir/STATE.md" $(( reload_budget - 200 - held )) "Inbox" "Current" "Next step")"$'\n'
+  o+="$(emit_file "STATE.md" "$tdir/STATE.md" $(( reload_budget - 200 - held )) "Current" "Next step" "Inbox")"$'\n'
   [ "$last" = "$tdir/STATE.md" ] || o+="$(emit_file "LESSONS.md" "$last" $(( reload_budget - $(bytes "$o") - 100 )))"$'\n'
   if [ "$(bytes "$o")" -gt "$cut_over" ]; then
     o="$(printf '%s' "$o" | lines_within "$cut_to")"$'\n'"[Cut to stay under the hook output limit: read $(rel "$last") in full.]"
@@ -542,6 +711,98 @@ reload_state() {
 
 # The stamp is local runtime state: it describes this machine's checkouts, so it stays out of git.
 stamp_file() { printf '%s/.state/stamp-%s@%s' "$1" "${2%%/*}" "${2#*/}"; }
+
+# track_records <keep> <feature>/<track>: the records trackside keeps for a track in .state/, by name: its git and docs
+# stamps, its unsaved-work note, its deep review's record and its check's cache. Renaming a track moves them and closing
+# it removes them, so a track made later under the same name starts with none.
+track_records() {
+  local k="${2%%/*}@${2#*/}" x
+  for x in "stamp-$k" "stamp-$k.docs" "stamp-$k.unsaved" "unsaved-$k" "deep-$k" "deep-$k.started" \
+    "audit-$k" "audit-$k.told" "audit-$k.raised"; do
+    [ ! -e "$1/.state/$x" ] || printf '%s\n' "$x"
+  done
+}
+
+# reload_head <keep> <session id> <track> <how> <cwd>: what trackside tells a chat that starts on a track or is bound to
+# one, before the track's files. <how> is the SessionStart source (startup, resume, clear, compact or fork), bind for a
+# chat the start skill binds, or move for one the save skill moves with its work, which is saving, perhaps right before
+# a clear, so it isn't asked to read more or start a review. Every way onto a track gets this, so what a chat is told
+# doesn't depend on how it got there. It also takes up the track's unsaved-work note for the chat: the gap it's asked to
+# fill is recorded in gap-<session>, so its next save clears it, and its own line at a resume makes its save owed again.
+# Needs $root, $proj and $worktree.
+reload_head() {
+  local keep="$1" sid="$2" b="$3" how="$4" cwd="$5" st="$1/.state" o="" left open when kinds issues
+  local fdir="$1/${3%%/*}" tdir="$1/$3"
+  _emit_add "Active track: $b (a new chat starts it with /trackside:start $b). Its files: $(rel "$fdir")/FEATURE.md, plus CONTEXT.md, STATE.md and NOTES.md in $(rel "$tdir")/."
+  _emit_add "The user may call a track a workspace; /trackside:current shows this one."
+  _emit_add "STATE.md is the handoff for the next chat and must stay current. Record each decision as soon as it's made, with the options rejected and why, where FEATURE.md says decisions go. Write down only what a new chat couldn't get from the code, git, the docs or a command: no copied file contents, diffs or test output; point to them instead."
+  _emit_add "Keep trackside's bookkeeping out of your replies: update STATE.md before you write a reply, not after it, in one edit (one Edit call or one script), never a series of small ones, since every call re-reads the whole chat; and don't tell the user about saves, fixes the automatic check asked for, or commits of the trackside folder. Mention trackside only when the user has to decide something, in a line before the rest of your reply, never after a question you ask."
+  [ -z "$(source_docs "$keep" "${b%%/*}")" ] || _emit_add "The source docs FEATURE.md lists are the source of truth: before you state, decide or change anything they cover, read it with the trackside lookup skill (/trackside:lookup <ID or heading words>), which prints the exact text, instead of trusting what STATE.md says, and cite what you use by ID (such as AD-28) or heading."
+  if [ -z "$worktree" ]; then
+    if [ -f "$st/dirty-$sid" ] && [ -f "$(note_dir "$keep" "$b")/$sid" ]; then
+      note_set "$keep" "$b" "$sid" -
+      touch "$st/owed-$sid"
+    fi
+    left=$(note_lines "$keep" "$b" left | awk -F'\t' -v s="$sid" '$2 != s')
+    open=$(note_lines "$keep" "$b" open | awk -F'\t' -v s="$sid" '$2 != s')
+    if [ -n "$left" ]; then
+      when=$(printf '%s\n' "$left" | cut -f1 | sort | tail -1)
+      kinds=",$(printf '%s\n' "$left" | cut -f5 | paste -sd, -),"
+      if [[ "$kinds" == *,edit,* ]]; then
+        _emit_add "The last chat on this track left off on $when with edits STATE.md doesn't have yet. Before your first reply, update its Current and Next step from what changed (below) and the code, marking those lines [assumed], and tell the user in one line that you filled in work the last chat left unsaved."
+      fi
+      if [[ "$kinds" == *,research,* ]]; then
+        _emit_add "The last chat on this track also did research after its last save, such as web searches, pages or subagents, that STATE.md doesn't have and the code can't show. Don't fill it in: tell the user in one line that the research the last chat did before $when wasn't saved."
+      fi
+      touch "$st/gap-$sid"
+    fi
+    [ -z "$open" ] || _emit_add "Another chat on this track, still open, has work STATE.md doesn't have yet (its last turn ended $(printf '%s\n' "$open" | cut -f1 | sort | tail -1)). It saves that work itself, so don't fill it in from here."
+  fi
+  ! starts_clean "$keep" "$b" || _emit_add "Each item on this track starts clean: only CONTEXT.md and LESSONS.md carry over from one item to the next. LESSONS.md says how to finish an item."
+  [ -z "$worktree" ] || _emit_add "This chat runs in a Claude Code worktree, and Claude Code blocks edits to the main checkout, where $(rel "$keep")/ is. So this chat can read the track but can't update STATE.md, and isn't asked to. Say so in your first reply, so the user knows this chat's work won't reach the track."
+  if [ "$how" = compact ]; then
+    if [ -f "$st/compacting-$sid" ]; then
+      _emit_add "This chat was just compacted for /trackside:fresh; the track's files reloaded with this are authoritative over the summary."
+    else
+      _emit_add "This chat has been compacted $(compactions "$st" "$sid") time(s); the track's files reloaded with this are authoritative over the summary."
+    fi
+    # Right after a compaction the context is at its smallest, so a save costs the least it ever will in this chat, and
+    # the summary is the last place this session's recent decisions still exist. The request also comes with the next
+    # message (owed): in live runs, agents answered that message without acting on the reload's request alone.
+    if [ -f "$st/dirty-$sid" ] && [ -z "$worktree" ]; then
+      touch "$st/owed-$sid"
+      _emit_add "This chat has work STATE.md doesn't have yet. Before your first reply, update its Current and Next step in one edit, from the summary and the code, and record any decision or ruled-out option the summary holds that the track doesn't, without mentioning it."
+    fi
+  fi
+  case "$how" in
+    resume|move) ;;
+    compact) _emit_add "Re-read the files FEATURE.md and CONTEXT.md list under \"Read on start\"; the summary may have dropped them." ;;
+    *) _emit_add "Before your first reply, read the files FEATURE.md and CONTEXT.md list under \"Read on start\"." ;;
+  esac
+  _emit_add ""
+  # The repos' report is capped so a busy repo's commits can't crowd the track's own files out of the reload; the source
+  # docs come first in it.
+  _emit_add "$(bash "$ts_scripts/freshness.sh" "$root" "$b" "$cwd" 2>/dev/null | head -n 25)"
+  [ -z "$worktree" ] || { printf '%s' "$o"; return 0; }
+  issues=$(bash "$ts_scripts/audit.sh" "$root" "$b" start 2>/dev/null)
+  if [ -n "$issues" ]; then
+    _emit_add ""
+    _emit_add "trackside's check of this track:"
+    _emit_add "$issues"
+    _emit_add "Fix the ones that only move or de-duplicate text, or fill in what's missing, in your first save. Mention the ones that need the user once in this chat, at a natural pause, never before answering what they asked."
+  fi
+  # The deep review starts only with a chat, never at a compaction or resume, so its questions don't land mid-task. Its
+  # handling is spelled out here rather than left to the review's own "Next:" line: that line is the reviewer's output,
+  # which the chat reads as data, and in live runs it didn't act on it.
+  case "$how" in
+    startup|clear|bind)
+      if [ "$(bash "$ts_scripts/audit.sh" "$root" "$b" due 2>/dev/null)" = due ]; then
+        _emit_add ""
+        _emit_add "trackside's periodic review of this track is due. Start the trackside audit skill for $b now, without waiting for the user; it runs in the background on a cheaper model and reads only. When its list comes back, apply the lossless items; write the others to the track's review-<date>.md (or \"Nothing needs the user.\"; writing the file marks the review as handled), with an Inbox line pointing to it when it has items; then, at a natural pause, settle the other items with the user in the chat, never by pointing to the file: first confirm what the files, git or gh can, so each line states facts; list the changes in plain words, one line each saying what you'd change and why, and ask once whether to apply them all or which to skip; ask a choice only the user can make, such as moving notes to another track, as its own question with your recommendation. Apply what they approve, and keep in the file, with its Inbox line, only what they postpone, adding \"until YYYY-MM-DD\" to that line when they put it off to a date."
+      fi ;;
+  esac
+  printf '%s' "$o"
+}
 
 # worktree_root <root> <cwd>: the Claude Code worktree (under .claude/worktrees/) a session works in, if any.
 worktree_root() {
@@ -557,6 +818,19 @@ worktree_root() {
 # project's own repo (".") is read in the worktree, since that's the checkout being edited.
 repo_dir() {
   if [ "$2" = "." ]; then printf '%s' "${3:-$1}"; else printf '%s/%s' "$1" "$2"; fi
+}
+
+# commit_keep <keep> [message]: commits everything in the trackside folder when it has its own git history, by default
+# with a message naming every track that changed, since other chats' and the user's edits may be in the same commit.
+# It's trackside's own bookkeeping, so the user's signing and commit hooks, meant for their work, don't run: a signing
+# prompt or a slow hook would stall every turn.
+commit_keep() {
+  local msg="${2:-}"
+  [ -d "$1/.git" ] && [ -n "$(git -C "$1" status --porcelain 2>/dev/null)" ] || return 0
+  git -C "$1" add -A >/dev/null 2>&1 || return 0
+  [ -n "$msg" ] || msg="save: $(git -C "$1" diff --cached --name-only 2>/dev/null | awk -F/ '{ print (NF > 2 ? $1 "/" $2 : $1) }' | sort -u | paste -sd, - | sed 's/,/, /g')"
+  git -C "$1" -c commit.gpgsign=false -c core.hooksPath=/dev/null commit --no-verify -q -m "$msg" >/dev/null 2>&1
+  return 0
 }
 
 # repo_status <dir>: git status of a repo, leaving out trackside's own folder, which isn't project work even when

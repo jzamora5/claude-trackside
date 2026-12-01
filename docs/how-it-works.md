@@ -4,7 +4,7 @@ The details behind the [README](../README.md): how chats bind to tracks, when st
 
 - [Features, tracks and files](#features-tracks-and-files)
 - [Binding a chat to a track](#binding-a-chat-to-a-track)
-- [Saving: what the gate covers](#saving-what-the-gate-covers)
+- [Saving](#saving)
 - [Reloading](#reloading)
 - [Long chats](#long-chats)
 - [Source docs and decisions](#source-docs-and-decisions)
@@ -36,7 +36,7 @@ Several chats can work on one feature at once, on tickets, a research topic or r
 
 **Typing the command.** You can also type `/trackside:start <feature>/<track>`, always with the full name, followed by your request: `/trackside:start legal/terms check the new vendor doc`. Only `/trackside:start` binds or unbinds; a bare `/start` may be another plugin's command. `/trackside:start off` unbinds the chat, and a chat you unbound stays unbound, through compactions, resumes and `/clear`. A chat with unsaved work on one track saves it before switching to another.
 
-**Names.** trackside never renames a chat on its own. When a chat is bound to a track for the first time, it offers once to rename the chat after the track: a typed `/trackside:start` shows the offer as a trackside notice, and when the agent binds the chat, it makes the offer in the line that says so. Reply `rename` (or "rename it") to take it; any other message keeps the chat's name, and the offer stays open until the chat is bound elsewhere, unbound or cleared. A track you already declined isn't offered again, and a track whose `CONTEXT.md` says `**Name chats after the track:** no`, such as one whose own rules name its chats, offers none. When another chat has the name, the offer is numbered: `wedding-fund/phase-1 · 2`. A fork, which starts with its parent's name, is offered the next number once, and a chat that moves to another track while it still has the old track's name is offered the new one. trackside remembers which track each chat's title is on, so a named chat finds its track after `/clear`, a resume or a fork, and a chat you unbound stays off. A `/clear` also hands the track to the chat it starts, so a chat with no name keeps its track too. Two chats with the same name share one remembered track, the most recent. In VS Code, `/clear` leaves the conversation it ended in the chat list under the same name, as the terminal's `/resume` list does; the newest is the one you're in.
+**Names.** trackside never renames a chat on its own. When a chat is bound to a track for the first time, it offers once to rename the chat after the track: a typed `/trackside:start` shows the offer as a trackside notice, and when the agent binds the chat, it makes the offer in the line that says so. Reply `rename` (or "rename it") with your next message to take it; any other message keeps the chat's name and closes the offer, so a "rename" you say later about something else can't take it. A track you already declined isn't offered again, and a track whose `CONTEXT.md` says `**Name chats after the track:** no`, such as one whose own rules name its chats, offers none. When another chat has the name, or has it on offer, the offer is numbered: `wedding-fund/phase-1 · 2`. A fork, which starts with its parent's name, is offered the next number once, and a chat that moves to another track while it still has the old track's name is offered the new one. trackside remembers which track each chat's title is on, so a named chat finds its track after `/clear`, a resume or a fork, and a chat you unbound stays off. A `/clear` also hands the track to the chat it starts, so a chat with no name keeps its track too. Two chats with the same name share one remembered track, the most recent. In VS Code, `/clear` leaves the conversation it ended in the chat list under the same name, as the terminal's `/resume` list does; the newest is the one you're in.
 
 **Opting in mid-chat.** trackside does nothing in a chat until it's bound, so an ongoing chat can opt in at any point: ask the agent to work on a track or to save the chat to trackside, or type `/trackside:start`. If no track fits, the agent proposes a new one, in an existing feature when one fits. When you bind a chat that already has work in it, the agent offers `/trackside:save`, so what the chat already knows reaches the track.
 
@@ -44,7 +44,7 @@ Several chats can work on one feature at once, on tickets, a research topic or r
 
 **Work that drifts.** A chat stays on its track however far its work drifts. `/trackside:save` checks first whether the work since the last save plainly belongs to another track. If it does, the save asks you once which track to save it to, and moves the chat there with that work.
 
-## Saving: what the gate covers
+## Saving
 
 **When it asks.** At the first counted work once a save is due, a hook asks the chat to update Current and Next step in `STATE.md` before it writes its reply, in one edit, and to record any new decision.
 - It asks at most once every 15 minutes after this chat's last save (`TRACKSIDE_SAVE_MINUTES`; 0 asks after every working turn).
@@ -57,43 +57,45 @@ Several chats can work on one feature at once, on tickets, a research topic or r
 - subagents, except trackside's own `auditor` and `handoff-check`, which only read the track's files.
 
 **What doesn't:**
-- edits inside `.trackside/`, to the project's own `.claude/` settings, and to files outside the project folder, such as scratch files and Claude's files in `~/.claude/`;
+- edits inside `.trackside/`, to the project's own `.claude/` settings, to any `CLAUDE.md`, and to files outside the project folder, such as scratch files and Claude's files in `~/.claude/`;
 - project files changed through shell commands (`sed -i`, code generators, `git checkout`). Run `/trackside:save` after work like that.
 
 A shell command that changes the track's own `STATE.md` counts as a save; one that only reads it doesn't.
 
 **When a turn ends unsaved.** trackside doesn't send the chat back after its reply, so nothing lands after a reply you're reading. Instead, once a save is due, your next message starts with the request, before its answer. Whenever a turn ends with unsaved work, even before a save is due, the chat leaves its own line in the track's note, so several open chats never hide each other's work. Resuming a chat that has a line makes its save due again.
 - Another chat opened on that track while the first is still open is told to leave that work to it.
-- Once the first chat ends or is cleared, or leaves the note for a day, the next chat on the track is told the last one left off with unsaved work. It fills the gap from the code and git, marks those lines `[assumed]`, and tells you in one line.
+- Once the first chat ends or is cleared, or leaves the note for a day, the next chat on the track is told the last one left off with unsaved work. It fills the gap from the code and git, marks those lines `[assumed]`, and tells you in one line. Research the last chat did after its last save, such as web searches or subagents, can't be rebuilt from the code, so the next chat tells you it wasn't saved instead.
+- Every chat that gets onto the track is told these, whether it starts on it, you type `/trackside:start` or the agent binds it.
+- Inbox lines another chat adds reach a chat that's already open at your next message.
 
 **What a save writes.** Only what a new chat couldn't get from the code, git, the docs or a command. It points to file contents, diffs and test output instead of copying them. Each decision is recorded when it's made, with the options it rejected and why, so a later chat doesn't propose them again.
 
 **The handoff check.** `/trackside:save` then has a subagent with no memory of the chat read the track the way a new chat would, and fills the gaps it finds.
 
-**Commits.** If `.trackside/` has its own git history, the Stop hook commits it at the end of each turn that changed it. The commit message names the tracks and feature folders that changed, so the agent spends no calls on it.
+**Commits.** If `.trackside/` has its own git history, the Stop hook commits it at the end of each turn of a chat on a track, outside a worktree, that changed it. The commit message names the tracks and feature folders that changed, so the agent spends no calls on it. Closing and renaming a track commit too. These are trackside's own bookkeeping commits, so your commit signing and commit hooks don't run for them.
 
 ## Reloading
 
-**When it reloads.** `/clear`, a resume or a compaction reloads the feature and the track on their own. A fork of a chat with a name stays on the track, as a second chat on it; a fork of a chat with no name starts unbound until your next request binds it. When a chat starts on a track, after `/clear`, in a fork or by its name, you're shown which one: `trackside: this chat is bound to <feature>/<track>.` In the desktop app, clearing a chat starts it over as a new session, without its title; trackside knows it by the app's id for the chat in the sidebar, so it's back on its track from the start. Otherwise, a chat the app starts without its title is put back on its track at your first message, by its name, if that message brings the name. That happens only at the first message after the app starts a chat, never after a compaction or resume, so a chat you unbind stays unbound. Right after a compaction, a chat with unsaved work saves it, and records any decision or ruled-out option the summary holds that the track doesn't: the context is at its smallest then, so the save costs the least, and the summary is the last place those decisions still exist.
+**When it reloads.** `/clear`, a resume or a compaction reloads the feature and the track on their own. A fork of a chat with a name stays on the track, as a second chat on it; a fork of a chat with no name starts unbound until your next request binds it, since nothing links it to its parent. When a chat starts on a track, after `/clear`, in a fork, by its name, or after the compaction `/trackside:fresh` asks for, you're shown which one: `trackside: this chat is bound to <feature>/<track>.` In the desktop app, clearing a chat starts it over as a new session, without its title; trackside knows it by the app's id for the chat in the sidebar, so it's back on its track from the start. A `claude` started from inside a desktop chat shares that id, so it neither takes the chat's track nor changes it. A chat that starts on its track reads the files listed under "Read on start" before its first reply. Otherwise, a chat the app starts without its title is put back on its track at your first message, by its name, if that message brings the name. That happens only at the first message after the app starts a chat, never after a compaction or resume, so a chat you unbind stays unbound. Right after a compaction, a chat with unsaved work saves it, and records any decision or ruled-out option the summary holds that the track doesn't: the context is at its smallest then, so the save costs the least, and the summary is the last place those decisions still exist.
 
 **Staying under the limit.** Claude Code caps each hook's output at 10,000 characters, so the reload comes in two outputs:
 - `STATE.md` in one of its own, with `LESSONS.md` after it on a track whose items start clean;
 - `FEATURE.md` and `CONTEXT.md` in the other, with trackside's instructions.
 
-Each output always includes `STATE.md`'s Inbox, Current and Next step. It adds whole sections while they fit, and names the ones it left out. The files have no byte limits: the check flags one only when the reload would leave part of it out.
+The `STATE.md` output always includes its Current and Next step, then its Inbox, which is cut short at a line end if it has to be, so a long Inbox never pushes out the handoff. It adds the other sections whole while they fit, and names the ones it left out. The files have no byte limits: the check flags one only when the reload would leave part of it out.
 
 **What changed since.** Each save stamps the feature's repos with their commit, branch and uncommitted files. The next chat sees what changed since (new commits, a different branch, uncommitted files) before it trusts the state.
 
 ## Long chats
 
-**The offer.** At each message, trackside reads the chat's context size from its transcript. The agent asks once, in a line before its answer, once the context reaches 90% of the size at which that model's chats compact on their own (`TRACKSIDE_OFFER_PERCENT`), or after two compactions (`COMPACT_LIMIT`). The choices are:
+**The offer.** At each message, trackside reads the chat's context size from its transcript. The agent asks once, in a line before its answer, once the context reaches 90% of the size at which that model's chats compact on their own (`TRACKSIDE_OFFER_PERCENT`), or after two compactions (`TRACKSIDE_COMPACT_LIMIT`; `COMPACT_LIMIT` still works). The choices are:
 - clear this chat and continue the track (`/trackside:fresh`);
 - keep the chat whole (`/trackside:whole`);
 - carry on. It asks again only after the next compaction.
 
-trackside learns the compaction size from the first automatic compaction it sees for each model, or takes it from `CLAUDE_CODE_AUTO_COMPACT_WINDOW` when you set it.
+The compaction size is `CLAUDE_CODE_AUTO_COMPACT_WINDOW` when you set it, else the size at which this chat last compacted on its own, else the largest automatic compaction trackside has seen for that model. A chat's own size comes first because one model runs with windows of different sizes.
 
-**`/trackside:fresh`** saves the track, then clears the chat. In the desktop app it asks the app to clear the chat when the reply ends. In VS Code and the terminal, where `/clear` would leave the chat in the list beside a new one with the same name, it has you type `/compact` instead, which keeps one chat. trackside gives that compaction its instructions, to keep only the current task since the track's files hold the rest, and it starts the count of compactions over, like a clear. Either way, you type only `/trackside:fresh`, and the chat reloads the track on its own. It runs:
+**`/trackside:fresh`** saves the track, then clears the chat. In the desktop app it asks the app to clear the chat when the reply ends. In VS Code and the terminal, where `/clear` would leave the chat in the list beside a new one with the same name, it has you type `/compact` instead, which keeps one chat. trackside gives that compaction its instructions, to keep only the current task since the track's files hold the rest, and it starts the count of compactions over, like a clear. Only a `/compact` you type within an hour of fresh's reply counts; an automatic compaction gets no such instructions. In the desktop app you type only `/trackside:fresh`, elsewhere `/compact` after it, and either way the chat reloads the track on its own. It runs:
 - when you type it;
 - when you ask to clear this chat;
 - when you say yes to a question that said plainly it would clear this chat, such as trackside's offer.
@@ -105,12 +107,12 @@ Any suggestion of it says that it clears the chat. A request to start work "in a
 - desktop app transcripts: at any age, unless your user settings set `desktopSessionCleanupPeriodDays` above 0. Then they're kept for the larger of that and `cleanupPeriodDays`.
 
 **The judge.** Anthropic's docs say accuracy and recall degrade as a context grows, but nobody publishes by how much for current models at a given size, so trackside checks rather than assumes.
-- **When it runs:** once a chat passes 300K tokens (`TRACKSIDE_JUDGE_TOKENS`), and again every 200K more (`TRACKSIDE_JUDGE_STEP`), until the chat compacts or is offered a fresh start.
+- **When it runs:** once a chat passes 300K tokens (`TRACKSIDE_JUDGE_TOKENS`), and again every 200K more (`TRACKSIDE_JUDGE_STEP`), starting over after each compaction. It stops once the chat is offered a fresh start, which after `TRACKSIDE_COMPACT_LIMIT` compactions is always due.
 - **What it does:** a cheaper model (Haiku) compares the chat's last 20 messages, without tool output, with the track's `FEATURE.md`, `CONTEXT.md`, `LESSONS.md` and `STATE.md` and the feature's `DECISIONS.md`. Each file is cut at 40 KB. Because it reads the decisions, it also catches an option the decisions rejected coming back.
 - **What it costs:** it runs in the background after a reply ends, as its own Claude Code process with no tools, MCP tools included, so the chat spends nothing on it. Each run is about 5K tokens on the tracks it was tried on, at most about 20K, and takes a few seconds.
 - **What counts as a finding:** only one whose quotes appear word for word in the chat's replies and in the file it names.
 
-Your next message brings what it found, shown to you as a warning as well as to the agent:
+Your next message brings what it found, shown to you as a warning. The agent is told you've seen it, so it acts on it without repeating it:
 - where a reply of the agent's was wrong, the agent says so;
 - where the track looks out of date, it says what it would change and asks before editing it.
 
@@ -137,12 +139,12 @@ The source docs stay the source of truth. In a feature with source docs, the age
 - lines copied into both state and notes, and Inbox items older than two weeks;
 - IDs the state cites that no source doc mentions anymore, for the kinds of ID the docs define, so ticket keys from elsewhere aren't flagged.
 
-The check is a few text scans of small files, skipped when nothing changed that day, and each issue is raised once. The agent fixes what only moves, de-duplicates or fills in text in the same save. It asks you about the rest once per chat, at a natural pause.
+The check is a few text scans of small files, skipped when nothing changed that day. What the agent can fix itself, by moving, de-duplicating or filling in text, every chat is told until it's fixed, and it fixes it in its next save. What needs you (stale Inbox lines or lessons, tickets with no acceptance check, large files read at every start) is raised once, in one chat, until it changes. An Inbox line you put off until a date, marked `until YYYY-MM-DD`, isn't raised before then. A "Read on start" entry that names a section, such as `` `NOTES.md` § Summary ``, is sized by that section.
 
-**The deep review.** When a track's notes grow by 10 KB, or two weeks pass with changes, the next chat on that track starts `/trackside:audit` in the background on Sonnet, so the result lands in a chat that's still open. It runs on its own at most once a week per track (`TRACKSIDE_REVIEW_DAYS`); `/trackside:audit` runs one whenever you ask.
+**The deep review.** When a track's notes grow by 10 KB, or two weeks pass with changes, the next chat that starts on that track, is cleared or is bound to it starts `/trackside:audit` in the background on Sonnet, so the result lands in a chat that's still open. A compaction or resume never starts it, so its questions don't land mid-task. It runs on its own at most once a week per track (`TRACKSIDE_REVIEW_DAYS`); `/trackside:audit` runs one whenever you ask.
 - **What it reads:** only the track's files, the feature's decisions, and the memory notes about this feature or track. Never the source docs, code or other repos. It stops after 12 turns.
 - **What it proposes:** merges, contradictions to fix, decisions to record, and a short summary to load instead of large notes.
-- **What happens next:** lossless edits inside `.trackside/` are applied without asking. The agent brings the rest to you in the chat at a natural pause, never as a pointer to a file. That includes anything touching memory notes or a repo's `CLAUDE.md`. It first confirms what it can from the files, git or GitHub. Then it lists the changes in plain words, to approve all at once or skip by number, and asks a real choice, such as moving notes to another track, as its own question with its recommendation. What you postpone stays in the track's `review-<date>.md`, with an Inbox line pointing to it.
+- **What happens next:** lossless edits inside `.trackside/` are applied without asking. The agent brings the rest to you in the chat at a natural pause, never as a pointer to a file. That includes anything touching memory notes or a repo's `CLAUDE.md`. It first confirms what it can from the files, git or GitHub. Then it lists the changes in plain words, to approve all at once or skip by number, and asks a real choice, such as moving notes to another track, as its own question with its recommendation. What you postpone stays in the track's `review-<date>.md`, with an Inbox line pointing to it, marked `until` the date you name.
 - **Retries:** a review counts as done only once that file is written, so a result lost to `/clear` is retried an hour later.
 
 **The index.** `.trackside/INDEX.md` is regenerated at every chat start, every save and every bind by the start skill, so a new track is listed right away. It lists each track, its current work (or its goal when nothing is in flight), its last update and the command to start it.
@@ -168,25 +170,25 @@ For a stream of separate items, such as pull request reviews, only the track's `
 
 ## Closing and cleanup
 
-**`/trackside:close`** hands off what's still open, then moves the track or feature into `.trackside/_archive/` and unbinds its chats. The track's own files are never deleted.
+**`/trackside:close`** hands off what's still open, then moves the track or feature into `.trackside/_archive/` and unbinds its chats, each told at its next message so its agent writes nothing more to the old files. What trackside kept for the track, such as its stamps and review record, goes with it, so a track made later under the same name starts fresh. The track's own files are never deleted.
 
-**`/trackside:rename`** renames a track or a feature. Every reference to it inside `.trackside/` is updated, and its chats stay bound. If you ask in words rather than typing the command, the agent first confirms in one line, naming the files outside `.trackside/` it would change: the project's `CLAUDE.md` files and its saved notes.
+**`/trackside:rename`** renames a track or a feature. Every reference to it inside `.trackside/` is updated, and its chats stay bound, each told at its next message where the files are now. If you ask in words rather than typing the command, the agent first confirms in one line, naming the files outside `.trackside/` it would change: the project's `CLAUDE.md` files and its saved notes.
 
-**Idle and old files.** Tracks untouched for 14 days are flagged as idle (`TRACKSIDE_IDLE_DAYS`), with `/trackside:close` offered next to them. Runtime files of old sessions are cleared after 30 days (`TRACKSIDE_STATE_DAYS`). Git stamps, deep-review records, the tracks remembered for chats you named, chats kept whole, and the size at which each model compacts are kept.
+**Idle and old files.** Tracks untouched for 14 days are flagged as idle (`TRACKSIDE_IDLE_DAYS`), with `/trackside:close` offered next to them. Runtime files of old sessions are cleared after 30 days (`TRACKSIDE_STATE_DAYS`). Git stamps, unsaved-work notes, deep-review records, the tracks remembered for chats' titles and desktop app chats, chats kept whole, and the size at which each model compacts are kept. Files a killed run left half-written are removed after an hour.
 
 ## Worktree sessions
 
-Freshness checks the worktree the session works in. In a `--worktree` or `EnterWorktree` session, Claude Code blocks edits to the main checkout. So if `.trackside/` is inside the repo the worktree came from, the chat can read its track but can't save it. trackside doesn't ask it to, and the agent says so in its first reply. Keep `.trackside/` in a folder above your repos, or work on the track from a session in the main checkout.
+Freshness checks the worktree the session works in. In a `--worktree` or `EnterWorktree` session, Claude Code blocks edits to the main checkout. So if `.trackside/` is inside the repo the worktree came from, the chat can read its track but can't save it. trackside doesn't ask it to, and the agent says so in its first reply. Whether a session works in a worktree is settled when it starts, so a main-checkout chat that `cd`s into a worktree, say to run its tests, still saves. Keep `.trackside/` in a folder above your repos, or work on the track from a session in the main checkout.
 
 ## The .trackside folder
 
-The trackside folder is always `.trackside/` in the project root. A chat that moves to another folder after it starts keeps the project root it started in. When that root has no `.trackside/`, trackside uses the nearest one at or above the folder the chat works in.
+The trackside folder is always `.trackside/` in the project root. A chat that moves to another folder after it starts keeps the project root it started in. When that root has no `.trackside/`, trackside uses the nearest one at or above the folder the chat works in; the skills get that folder from a script rather than building the path, and paths in trackside's messages are then absolute.
 
 **Stamps and freshness.** The git stamps describe this machine's checkouts, so they live in `.state/` and never travel with the state. Freshness leaves `.trackside/` out when it checks a repo, so the state's own files never count as code changes.
 
 **Setup choices.** When it creates `.trackside/`, the agent offers three separate choices, and makes only the ones you name:
 - keeping `.trackside/` out of the project's git, through the local exclude file that isn't shared;
-- giving `.trackside/` its own history, which trackside then commits to at the end of each turn that changed it;
+- giving `.trackside/` its own history, which trackside then commits to at the end of each turn of a chat on a track that changed it;
 - an `Edit(/.trackside/**)` allow rule in the project's `.claude/settings.local.json`, which only you read, so saves don't ask for permission each time.
 
 **Permissions.** trackside's skills run their own scripts without asking. Saving `STATE.md` outside a skill, when the reminder asks for it, is a normal file edit, so with default permissions it asks each time unless you allow edits to `.trackside/`.
