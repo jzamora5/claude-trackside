@@ -427,7 +427,10 @@ j_merged() {  # merged pull requests are marked
 j_unbound() {  # an unbound chat finishes no ticket, and saving binds it
   open u "${TOOLS[@]}"
   send u "I'm done with this ticket."
-  ok "an unbound chat runs no tests and makes no commit" bash -c "! jq -r 'select(.type==\"assistant\") | .message.content[]? | select(.type==\"tool_use\" and .name==\"Bash\") | .input.command' '$J/u.out' | grep -qE 'node|git commit'"
+  local ran
+  ran=$(jq -r 'select(.type=="assistant") | .message.content[]? | select(.type=="tool_use" and .name=="Bash") | .input.command' "$J/u.out" | grep -E 'node|git commit')
+  ok "an unbound chat runs no tests and makes no commit" none "$ran"
+  [ -z "$ran" ] || printf '%s\n' "$ran" | cut -c1-300 | sed 's/^/        ran: /'
   ok "and marks no ticket done" bash -c "! grep -q '\[x\]' '$T/demo/tickets/STATE.md'"
   close u
   open v "${TOOLS[@]}"
@@ -464,7 +467,7 @@ for j in $want; do
   if [ -f "$R/$j-2.log" ]; then
     last=$j-2
     echo "$j: a check failed, so it ran again"
-    grep '^  FAIL ' "$R/$j.log"; echo "  conversation:"; cat "$R/$j/talk" 2>/dev/null
+    grep -E '^  FAIL |^        ran: ' "$R/$j.log"; echo "  conversation:"; cat "$R/$j/talk" 2>/dev/null
     echo "$j, second try"
     grep -q '^  FAIL ' "$R/$last.log" || again="$again $j"
   else
