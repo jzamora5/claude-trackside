@@ -3,6 +3,10 @@
 
 ts_scripts=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+# trackside's own git reads (status, diff) run in the user's repos at every start, bind and save. Without this they take
+# the repo's index lock to refresh it, and a git add or commit the user or the agent runs at that moment fails.
+export GIT_OPTIONAL_LOCKS=0
+
 keep_dir() { printf '%s/.trackside' "$1"; }
 
 # canon <path>: the path with the symlinks in its folders resolved and no trailing slash, so two spellings of one file
@@ -42,6 +46,13 @@ keep_root() {
 # rel <path>: a path as the agent reads it: relative to the project folder when trackside's folder is in it, since
 # that's where the agent's tools resolve a relative path, and absolute when it's in a folder above.
 rel() { if [ "$root" = "${proj:-$root}" ]; then printf '%s' "${1#"$root"/}"; else printf '%s' "$1"; fi; }
+
+# replace_with <temp file> <file>: moves a finished temp file over a file the user keeps, with the file's permissions:
+# mktemp makes its files readable by their owner only.
+replace_with() {
+  [ ! -f "$2" ] || chmod "$(stat -f '%Lp' "$2" 2>/dev/null || stat -c '%a' "$2")" "$1" 2>/dev/null
+  mv "$1" "$2"
+}
 
 # state_tmp <keep>: where files are written before they're moved into place. Housekeeping empties it, so a file a killed
 # run leaves behind doesn't stay.
@@ -314,8 +325,9 @@ starts_clean() { grep -qiE '^\*\*Each item starts clean:\*\*[[:space:]]*yes' "$1
 names_chats() { ! grep -qiE '^\*\*Name chats after the track:\*\*[[:space:]]*no' "$1/$2/CONTEXT.md" 2>/dev/null; }
 
 # save_due <state dir> <session id>: true once TRACKSIDE_SAVE_MINUTES (default 15; 0 means always) have passed since
-# this chat last saved its track, or when it hasn't saved yet. The clock is this chat's own last save: another
-# chat editing the same STATE.md, for example to add an Inbox line, says nothing about this chat's work.
+# this chat last saved its track, or when it hasn't saved yet. Each save is a call at the chat's full size, so the
+# default trades a quarter hour of work at risk against a save or two an hour. The clock is this chat's own last save:
+# another chat editing the same STATE.md, for example to add an Inbox line, says nothing about this chat's work.
 save_due() {
   local mins="${TRACKSIDE_SAVE_MINUTES:-15}"
   [[ "$mins" =~ ^[0-9]+$ ]] || mins=15
@@ -384,16 +396,21 @@ compactions() { local c; c=$(cat "$1/compactions-$2" 2>/dev/null); [[ "$c" =~ ^[
 
 # context_usage <transcript>: "<tokens> <model> <compaction size>" for the main chat, read from the end of its
 # transcript: the context its last reply was sent with, its model, and the size at which it last compacted on its own
-# (0 when that isn't in the last 3 MB). Prints nothing when no reply is. Transcripts reach tens of megabytes, and this
+# (0 when that isn't in the last 3 MB). Prints nothing when no reply is. Tokens are 0 while the last compaction comes
+# after the last reply: the reply's size is from before it, and in real transcripts a /compact writes no reply before
+# the next message. Transcripts reach tens of megabytes, and this
 # runs at every message, so it reads only the end, which holds the last reply many times over.
 context_usage() {
   [ -f "$1" ] || return 0
   tail -c 3000000 "$1" 2>/dev/null | grep -E '"type":"assistant"|"subtype":"compact_boundary"' |
     jq -R -s -r '[split("\n")[] | fromjson? | select(.isSidechain != true)] as $l
-      | ([$l[] | select(.type == "assistant" and .message.usage != null and .message.model != "<synthetic>")] | last) as $a
+      | ([$l | to_entries[] | select(.value.type == "assistant" and .value.message.usage != null and .value.message.model != "<synthetic>")] | last) as $ae
+      | ([$l | to_entries[] | select(.value.subtype == "compact_boundary")] | last) as $be
       | ([$l[] | select(.subtype == "compact_boundary" and .compactMetadata.trigger == "auto")] | last) as $b
-      | if $a == null then empty else
-          "\([$a.message.usage | .input_tokens, .cache_read_input_tokens, .cache_creation_input_tokens | numbers] | add // 0) \($a.message.model | gsub("[^A-Za-z0-9._-]"; "_")) \($b.compactMetadata.preTokens // 0)"
+      | if $ae == null then empty else $ae.value as $a
+        | (if $be != null and $be.key > $ae.key then 0
+           else ([$a.message.usage | .input_tokens, .cache_read_input_tokens, .cache_creation_input_tokens | numbers] | add // 0) end) as $t
+        | "\($t) \($a.message.model | gsub("[^A-Za-z0-9._-]"; "_")) \($b.compactMetadata.preTokens // 0)"
         end' 2>/dev/null
 }
 
@@ -415,7 +432,8 @@ compact_point() {
 
 # size_due <state dir> <session id> <tokens> <model> [this chat's last compaction size]: true once the chat has compacted
 # TRACKSIDE_COMPACT_LIMIT times (default 2), or its context has reached TRACKSIDE_OFFER_PERCENT (default 90) of where it
-# compacts. COMPACT_LIMIT, the setting's name before 0.27.0, still works.
+# compacts. After a second compaction the chat works from a summary of a summary, and at 90% a reply or two remain
+# before it compacts on its own. COMPACT_LIMIT, the setting's name before 0.27.0, still works.
 size_due() {
   local lim="${TRACKSIDE_COMPACT_LIMIT:-${COMPACT_LIMIT:-2}}" pct="${TRACKSIDE_OFFER_PERCENT:-90}" cp
   [[ "$lim" =~ ^[0-9]+$ ]] || lim=2
@@ -456,7 +474,21 @@ section() {
   return 0
 }
 
-# section_line <STATE.md> <heading>: the first entry under "## <heading>", skipping comments and blank lines.
+# section_named <file> <name>: the lines under the "## " heading a "Read on start" entry names, as in "`NOTES.md` §
+# Summary": the heading named exactly that, else the first one that starts with it, such as "## Summary (read first)".
+# Returns 1 when there's none.
+section_named() {
+  local name s e hit=""
+  while IFS=$'\t' read -r name s e; do
+    if [ "$name" = "$2" ]; then hit="$s $e"; break; fi
+    [ -n "$hit" ] || case "$name" in "$2 "*|"$2("*|"$2:"*) hit="$s $e" ;; esac
+  done < <(sections "$1")
+  [ -n "$hit" ] || return 1
+  sed -n "$(( ${hit% *} + 1 )),${hit#* }p" "$1"
+}
+
+# section_line <STATE.md> <heading>: the first entry under "## <heading>", skipping comments and blank lines, cut at 140
+# characters so it fits one line of the track listing.
 section_line() {
   section "$1" "$2" | awk '$0 !~ /^[[:space:]]*(<!--.*-->)?[[:space:]]*$/ { sub(/^[[:space:]]*[-*][[:space:]]*/, ""); print; exit }' | cut -c1-140
 }
@@ -490,7 +522,8 @@ age_days() {
   echo $(( ($(date +%s) - m) / 86400 ))
 }
 
-# goal_line <CONTEXT.md>: the text of its **Goal:** line, unless that's still the template's placeholder.
+# goal_line <CONTEXT.md>: the text of its **Goal:** line, unless that's still the template's placeholder, cut like
+# section_line.
 goal_line() {
   sed -n 's/^\*\*Goal:\*\*[[:space:]]*//p' "$1" 2>/dev/null | head -1 | grep -v '^<' | cut -c1-140
 }
@@ -544,7 +577,7 @@ source_docs() {
       case "$p" in *'<'*|*'*'*|*' '*) continue ;; esac
       [ -f "$root/$p" ] && printf '%s\n' "$p"
     done
-    [ -f "$1/$2/DECISIONS.md" ] && rel "$1/$2/DECISIONS.md" && echo
+    [ ! -f "$1/$2/DECISIONS.md" ] || printf '%s/%s/DECISIONS.md\n' "${1#"$root"/}" "$2"
   } | awk 'NF && !seen[$0]++'
 }
 
@@ -604,6 +637,9 @@ cut_over=$(( hook_limit - 200 ))
 cut_to=$(( hook_limit - 400 ))
 # The room a section cut short keeps for the line that says so.
 cut_note=200
+# list_floor: the room each section STATE.md always loads keeps from the ones before it: enough for its first lines,
+# which hold its point.
+list_floor=1000
 
 _emit_add() { o+="$1"$'\n'; }
 
@@ -613,8 +649,8 @@ _emit_add() { o+="$1"$'\n'; }
 # the first ones never are. The other sections follow in file order while they fit, and a line names the ones left out.
 # Sections print in the file's order.
 emit_file() {
-  local title="$1" f="$2" b="$3" o="" i n used size pre left want name s e room
-  local -a names starts ends inc
+  local title="$1" f="$2" b="$3" o="" i j k n used size pre left want name s e room reserve later
+  local -a names starts ends inc pick
   shift 3
   _emit_add ""
   if [ ! -f "$f" ]; then _emit_add "=== $title: missing ($(rel "$f")) ==="; printf '%s' "$o"; return; fi
@@ -635,19 +671,34 @@ emit_file() {
   [ "${starts[0]}" -gt 1 ] && pre=$(sed -n "1,$(( starts[0] - 1 ))p" "$f")
   used=$(bytes "$pre")
   # inc: 0 leaves the section out, -1 loads all of it, and a positive number loads that many bytes of it.
+  pick=()
   for want in "$@"; do
-    for ((i = 0; i < n; i++)); do
-      [ "${names[$i]}" = "$want" ] && [ "${inc[$i]}" = 0 ] || continue
-      size=$(sed -n "${starts[$i]},${ends[$i]}p" "$f" | wc -c)
-      if [ $(( used + size )) -le "$b" ]; then
-        inc[$i]=-1
-        used=$(( used + size ))
-      else
-        room=$(( b - used - cut_note ))
-        inc[$i]=$(( room > 1 ? room : 1 ))
-        used=$b
-      fi
+    for ((i = 0; i < n; i++)); do [ "${names[$i]}" != "$want" ] || pick+=("$i"); done
+  done
+  # Each listed section leaves the ones after it room for their first list_floor bytes, so a long one can't push the
+  # next out entirely. An empty section always loads, and is never reported as cut.
+  for ((k = 0; k < ${#pick[@]}; k++)); do
+    i=${pick[$k]}
+    [ "${inc[$i]}" = 0 ] || continue
+    size=$(sed -n "${starts[$i]},${ends[$i]}p" "$f" | wc -c)
+    if ! sed -n "$(( starts[i] + 1 )),${ends[$i]}p" "$f" | grep -qvE '^[[:space:]]*(<!--.*-->)?[[:space:]]*$'; then
+      inc[$i]=-1
+      used=$(( used + size ))
+      continue
+    fi
+    reserve=0
+    for ((j = k + 1; j < ${#pick[@]}; j++)); do
+      later=$(sed -n "${starts[${pick[$j]}]},${ends[${pick[$j]}]}p" "$f" | wc -c)
+      reserve=$(( reserve + (later < list_floor ? later : list_floor) ))
     done
+    if [ $(( used + size + reserve )) -le "$b" ]; then
+      inc[$i]=-1
+      used=$(( used + size ))
+    else
+      room=$(( b - used - reserve - cut_note ))
+      inc[$i]=$(( room > 1 ? room : 1 ))
+      used=$(( used + inc[i] + cut_note ))
+    fi
   done
   for ((i = 0; i < n; i++)); do
     [ "${inc[$i]}" = 0 ] || continue
@@ -723,21 +774,44 @@ track_records() {
   done
 }
 
-# reload_head <keep> <session id> <track> <how> <cwd>: what trackside tells a chat that starts on a track or is bound to
-# one, before the track's files. <how> is the SessionStart source (startup, resume, clear, compact or fork), bind for a
-# chat the start skill binds, or move for one the save skill moves with its work, which is saving, perhaps right before
-# a clear, so it isn't asked to read more or start a review. Every way onto a track gets this, so what a chat is told
-# doesn't depend on how it got there. It also takes up the track's unsaved-work note for the chat: the gap it's asked to
-# fill is recorded in gap-<session>, so its next save clears it, and its own line at a resume makes its save owed again.
-# Needs $root, $proj and $worktree.
-reload_head() {
-  local keep="$1" sid="$2" b="$3" how="$4" cwd="$5" st="$1/.state" o="" left open when kinds issues
-  local fdir="$1/${3%%/*}" tdir="$1/$3"
+# here_script <script> <args>...: runs one of trackside's scripts for the project folder the chat started in, from the
+# folder it works in, so the script finds a trackside folder above the project folder the same way and prints paths as
+# the agent reads them. Needs $proj and $cwd.
+here_script() { local s="$1"; shift; (cd "${cwd:-$proj}" 2>/dev/null; bash "$ts_scripts/$s" "$proj" "$@" 2>/dev/null); }
+
+# reload_rules <keep> <track>: the rules every chat on a track is told first. They're the fixed part of reload_head,
+# so the check can size the track's files against them.
+reload_rules() {
+  local o="" fdir="$1/${2%%/*}" tdir="$1/$2" b="$2" keep="$1"
   _emit_add "Active track: $b (a new chat starts it with /trackside:start $b). Its files: $(rel "$fdir")/FEATURE.md, plus CONTEXT.md, STATE.md and NOTES.md in $(rel "$tdir")/."
   _emit_add "The user may call a track a workspace; /trackside:current shows this one."
   _emit_add "STATE.md is the handoff for the next chat and must stay current. Record each decision as soon as it's made, with the options rejected and why, where FEATURE.md says decisions go. Write down only what a new chat couldn't get from the code, git, the docs or a command: no copied file contents, diffs or test output; point to them instead."
   _emit_add "Keep trackside's bookkeeping out of your replies: update STATE.md before you write a reply, not after it, in one edit (one Edit call or one script), never a series of small ones, since every call re-reads the whole chat; and don't tell the user about saves, fixes the automatic check asked for, or commits of the trackside folder. Mention trackside only when the user has to decide something, in a line before the rest of your reply, never after a question you ask."
   [ -z "$(source_docs "$keep" "${b%%/*}")" ] || _emit_add "The source docs FEATURE.md lists are the source of truth: before you state, decide or change anything they cover, read it with the trackside lookup skill (/trackside:lookup <ID or heading words>), which prints the exact text, instead of trusting what STATE.md says, and cite what you use by ID (such as AD-28) or heading."
+  printf '%s' "$o"
+}
+
+# report_floor: the least room the repos' report keeps, for its first lines, which say whether the source docs and the
+# repos changed at all.
+report_floor=600
+
+# files_room <keep> <track>: the room the reload's first output leaves for FEATURE.md and CONTEXT.md once the rules and
+# the shortest repos' report are in. The check's list and a due review come on top, rarely, and then take room from the
+# report first.
+files_room() { echo $(( reload_budget - $(bytes "$(reload_rules "$1" "$2")") - report_floor - 200 )); }
+
+# reload_head <keep> <session id> <track> <how> <cwd> [room]: what trackside tells a chat that starts on a track or is
+# bound to one, before the track's files. <how> is the SessionStart source (startup, resume, clear, compact or fork),
+# bind for a chat the start skill binds, or move for one the save skill moves with its work, which is saving, perhaps
+# right before a clear, so it isn't asked to read more or start a review. Every way onto a track gets this, so what a
+# chat is told doesn't depend on how it got there. It also takes up the track's unsaved-work note for the chat: the gap
+# it's asked to fill is recorded in gap-<session>, with the chats it fills in for, so its next save clears their lines
+# and no others, and its own line at a resume makes its save owed again. With <room>, in bytes, the repos' report is cut
+# to what's left of it, so the track's files, which the reload prints after this, keep their room. Needs $root, $proj
+# and $worktree.
+reload_head() {
+  local keep="$1" sid="$2" b="$3" how="$4" cwd="$5" room="${6:-}" st="$1/.state" o="" left open when kinds issues report due tail
+  o=$(reload_rules "$keep" "$b")$'\n'
   if [ -z "$worktree" ]; then
     if [ -f "$st/dirty-$sid" ] && [ -f "$(note_dir "$keep" "$b")/$sid" ]; then
       note_set "$keep" "$b" "$sid" -
@@ -754,7 +828,7 @@ reload_head() {
       if [[ "$kinds" == *,research,* ]]; then
         _emit_add "The last chat on this track also did research after its last save, such as web searches, pages or subagents, that STATE.md doesn't have and the code can't show. Don't fill it in: tell the user in one line that the research the last chat did before $when wasn't saved."
       fi
-      touch "$st/gap-$sid"
+      printf '%s\n' "$left" | cut -f2 > "$st/gap-$sid"
     fi
     [ -z "$open" ] || _emit_add "Another chat on this track, still open, has work STATE.md doesn't have yet (its last turn ended $(printf '%s\n' "$open" | cut -f1 | sort | tail -1)). It saves that work itself, so don't fill it in from here."
   fi
@@ -768,7 +842,7 @@ reload_head() {
     fi
     # Right after a compaction the context is at its smallest, so a save costs the least it ever will in this chat, and
     # the summary is the last place this session's recent decisions still exist. The request also comes with the next
-    # message (owed): in live runs, agents answered that message without acting on the reload's request alone.
+    # message (owed): in live runs (2026-11), agents answered that message without acting on the reload's request alone.
     if [ -f "$st/dirty-$sid" ] && [ -z "$worktree" ]; then
       touch "$st/owed-$sid"
       _emit_add "This chat has work STATE.md doesn't have yet. Before your first reply, update its Current and Next step in one edit, from the summary and the code, and record any decision or ruled-out option the summary holds that the track doesn't, without mentioning it."
@@ -779,28 +853,32 @@ reload_head() {
     compact) _emit_add "Re-read the files FEATURE.md and CONTEXT.md list under \"Read on start\"; the summary may have dropped them." ;;
     *) _emit_add "Before your first reply, read the files FEATURE.md and CONTEXT.md list under \"Read on start\"." ;;
   esac
-  _emit_add ""
-  # The repos' report is capped so a busy repo's commits can't crowd the track's own files out of the reload; the source
+  # A busy repo's commit list adds little past its first lines, so the report keeps at most 25 of them; the source
   # docs come first in it.
-  _emit_add "$(bash "$ts_scripts/freshness.sh" "$root" "$b" "$cwd" 2>/dev/null | head -n 25)"
-  [ -z "$worktree" ] || { printf '%s' "$o"; return 0; }
-  issues=$(bash "$ts_scripts/audit.sh" "$root" "$b" start 2>/dev/null)
-  if [ -n "$issues" ]; then
-    _emit_add ""
-    _emit_add "trackside's check of this track:"
-    _emit_add "$issues"
-    _emit_add "Fix the ones that only move or de-duplicate text, or fill in what's missing, in your first save. Mention the ones that need the user once in this chat, at a natural pause, never before answering what they asked."
+  report=$(here_script freshness.sh "$b" "$cwd" | head -n 25)
+  tail=""
+  if [ -z "$worktree" ]; then
+    issues=$(here_script audit.sh "$b" start)
+    [ -z "$issues" ] || tail+=$'\n'"trackside's check of this track:"$'\n'"$issues"$'\n'"Fix the ones that only move or de-duplicate text, or fill in what's missing, in your first save. Mention the ones that need the user once in this chat, at a natural pause, never before answering what they asked."$'\n'
+    # The deep review starts only with a chat, never at a compaction or resume, so its questions don't land mid-task.
+    # Its handling is spelled out here rather than left to the review's own "Next:" line: that line is the reviewer's
+    # output, which the chat reads as data, and in live runs (2026-11) it didn't act on it.
+    case "$how" in
+      startup|clear|bind)
+        due=$(here_script audit.sh "$b" due)
+        [ "$due" != due ] || tail+=$'\n'"trackside's periodic review of this track is due. Start the trackside audit skill for $b now, without waiting for the user; it runs in the background on a cheaper model and reads only. When its list comes back, apply the lossless items; write the others to the track's review-<date>.md (or \"Nothing needs the user.\"; writing the file marks the review as handled), with an Inbox line pointing to it when it has items; then, at a natural pause, settle the other items with the user in the chat, never by pointing to the file: first confirm what the files, git or gh can, so each line states facts; list the changes in plain words, one line each saying what you'd change and why, and ask once whether to apply them all or which to skip; ask a choice only the user can make, such as moving notes to another track, as its own question with your recommendation. Apply what they approve, and keep in the file, with its Inbox line, only what they postpone, adding \"until YYYY-MM-DD\" to that line when they put it off to a date."$'\n' ;;
+    esac
   fi
-  # The deep review starts only with a chat, never at a compaction or resume, so its questions don't land mid-task. Its
-  # handling is spelled out here rather than left to the review's own "Next:" line: that line is the reviewer's output,
-  # which the chat reads as data, and in live runs it didn't act on it.
-  case "$how" in
-    startup|clear|bind)
-      if [ "$(bash "$ts_scripts/audit.sh" "$root" "$b" due 2>/dev/null)" = due ]; then
-        _emit_add ""
-        _emit_add "trackside's periodic review of this track is due. Start the trackside audit skill for $b now, without waiting for the user; it runs in the background on a cheaper model and reads only. When its list comes back, apply the lossless items; write the others to the track's review-<date>.md (or \"Nothing needs the user.\"; writing the file marks the review as handled), with an Inbox line pointing to it when it has items; then, at a natural pause, settle the other items with the user in the chat, never by pointing to the file: first confirm what the files, git or gh can, so each line states facts; list the changes in plain words, one line each saying what you'd change and why, and ask once whether to apply them all or which to skip; ask a choice only the user can make, such as moving notes to another track, as its own question with your recommendation. Apply what they approve, and keep in the file, with its Inbox line, only what they postpone, adding \"until YYYY-MM-DD\" to that line when they put it off to a date."
-      fi ;;
-  esac
+  if [ -n "$room" ]; then
+    room=$(( room - $(bytes "$o") - $(bytes "$tail") - 200 ))
+    [ "$room" -ge "$report_floor" ] || room=$report_floor
+    if [ "$(bytes "$report")" -gt "$room" ]; then
+      report="$(printf '%s\n' "$report" | lines_within "$room")"$'\n'"[The rest of this report is left out, to keep the track's files in the reload.]"
+    fi
+  fi
+  _emit_add ""
+  _emit_add "$report"
+  [ -z "$tail" ] || _emit_add "${tail%$'\n'}"
   printf '%s' "$o"
 }
 

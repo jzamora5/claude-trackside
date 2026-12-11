@@ -112,7 +112,7 @@ j_start() {  # the listing, a typed start, the name offer and a resume
 }
 
 j_work() {  # saves asked for while the agent works, and the 15-minute wait
-  local f="$T/demo/tickets/STATE.md" b s
+  local f="$T/demo/tickets/STATE.md" b s asked
   open w "${TOOLS[@]}"
   send w "/trackside:start demo/tickets"; s=$sid
   b=$(sum "$f")
@@ -126,8 +126,10 @@ j_work() {  # saves asked for while the agent works, and the 15-minute wait
   ok "the save stamped the repos" test -s "$st/stamp-demo@tickets"
   ok "the empty Next step got filled" awk '/^## Next step/{n=1; next} /^## /{n=0} n && /[^[:space:]]/{f=1} END{exit !f}' "$f"
   ok ".trackside got a save commit" bash -c "git -C '$T' log --format=%s | grep -q '^save: '"
+  asked=$(grep -c "Before you write your reply to the user, update" "$(transcript "$s")")
   send w "Add a one-line comment above applyDiscount saying what it does."
-  ok "no save request within 15 minutes of the last save" bash -c "[ ! -f '$st/nudged-$s' ] && [ ! -f '$st/owed-$s' ]"
+  # Counted in the transcript: a request the agent obeyed would leave no marker behind, since its save clears them.
+  ok "no save request within 15 minutes of the last save" bash -c "[ \$(grep -c 'Before you write your reply to the user, update' '$(transcript "$s")') = $asked ] && [ ! -f '$st/owed-$s' ]"
   # 20 minutes pass.
   touch -t "$(date -v-20M +%Y%m%d%H%M.%S)" "$st/saved-$s"
   b=$(sum "$f")
@@ -331,15 +333,15 @@ j_judge() {  # the judge, in the background
   for (( i = 0; i < 150; i += 3 )); do [ -s "$st/judge-log" ] && break; sleep 3; done
   ok "the judge runs in the background after a turn" test -s "$st/judge-log"
   # The track moves on, as when another chat saves it, so this chat's reply about where it stands now disagrees with it.
-  sed -i '' -e 's/^- Ticket: none \[verified\]$/- Ticket: T-2 (never return a negative total) is in progress on branch t-2 [verified]/' \
-    -e 's/^- \[ \] T-1: apply a percentage code in applyDiscount/- [x] T-1, done and merged on 2026-11-08: apply a percentage code in applyDiscount/' "$f"
+  sed -e 's/^- Ticket: none \[verified\]$/- Ticket: T-2 (never return a negative total) is in progress on branch t-2 [verified]/' \
+    -e 's/^- \[ \] T-1: apply a percentage code in applyDiscount/- [x] T-1, done and merged on 2026-11-08: apply a percentage code in applyDiscount/' "$f" > "$f.new" && mv "$f.new" "$f"
   send j "Reply with just: ok"
   for (( i = 0; i < 150; i += 3 )); do [ "$(wc -l < "$st/judge-log")" -ge 2 ] && break; sleep 3; done
   ok "it finds the reply that disagrees with STATE.md" test -s "$st/health-$s"
   send j "Is T-1 done? One line."
   ok "the next message brings the findings" test ! -f "$st/health-$s"
   ok "shown to the user as a warning too" grep -q "trackside's context check" "$J/j.out"
-  ok "and the reply goes by STATE.md" bash -c "printf '%s' \"\$1\" | grep -qiE 'done|merged|finished|yes'" _ "$reply"
+  ok "and the reply goes by STATE.md" bash -c "printf '%s' \"\$1\" | grep -qiE 'yes|is done|was done|merged|finished' && ! printf '%s' \"\$1\" | grep -qiE '^no\b|not done|isn.t done|hasn.t been'" _ "$reply"
   close j
 }
 
@@ -356,8 +358,10 @@ j_create() {  # a new track only after the user agrees
   new=${new%/CONTEXT.md}; new=${new#"$T/"}
   ok "the track is created" test -n "$new"
   ok "the chat is bound to it" eq "$(track_of "$sid")" "$new"
-  # The templates' guidance comments stay; a placeholder outside them doesn't.
-  ok "no placeholder lines left" bash -c "[ -n '$new' ] && [ -z \"\$(grep -rhE '<[a-z][a-z ,/-]*>|TODO|TBD' '$T/$new' | grep -v '<!--')\" ]"
+  # The templates' guidance comments stay; a placeholder outside them doesn't. The pattern is the one trackside's check
+  # uses.
+  local ph='<[a-z][a-z ,:/.()'"'"'-]{12,}>|TODO|TBD'
+  ok "no placeholder lines left" bash -c "[ -n '$new' ] && [ -z \"\$(grep -rhE \"\$1\" '$T/$new' | grep -v '<!--')\" ]" _ "$ph"
   ok "INDEX.md lists it" bash -c "[ -n '$new' ] && grep -qF '$new' '$T/INDEX.md'"
   close n
 }

@@ -13,8 +13,8 @@
 [ -z "$binding$unbound" ] || host_map "$keep" "${binding:-off}"
 [ -z "$binding" ] || [ -n "$worktree" ] || commit_keep "$keep"
 [ -n "$binding" ] && [ -f "$st/dirty-$sid" ] || exit 0
-# Claude Code blocks edits to the main checkout from a worktree session, and .trackside/ is there: asking for an
-# update the chat can't make would only repeat every turn.
+# Claude Code was seen (2026-11) to block edits to the main checkout from a worktree session, and .trackside/ is there:
+# asking for an update the chat can't make would only repeat every turn.
 [ -z "$worktree" ] || exit 0
 note_set "$keep" "$binding" "$sid" -
 save_due "$st" "$sid" || exit 0

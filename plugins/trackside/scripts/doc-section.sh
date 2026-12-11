@@ -21,7 +21,7 @@ docs=$(source_docs "$keep" "${b%%/*}")
 # them all, in any order, or failing that, the lines that do. A section runs to the next heading of the same or a
 # higher level.
 out=$(printf '%s\n' "$docs" | while IFS= read -r d; do
-  LC_ALL=C awk -v q="$query" -v doc="$d" '
+  LC_ALL=C awk -v q="$query" -v doc="$(rel "$root/$d")" '
     BEGIN { id = (q ~ /^[A-Z]+-[0-9]+$/); nw = split(tolower(q), w, /[ \t]+/); re = "(^|[^A-Za-z0-9-])" q "([^0-9]|$)" }
     /^(```|~~~)/ { fence = !fence }
     { line[NR] = $0; fenced[NR] = fence }
@@ -44,7 +44,8 @@ out=$(printf '%s\n' "$docs" | while IFS= read -r d; do
         print line[h]; if (h + 1 < k) print line[h + 1]
         print line[k]; shown[k] = 1; found = 1
       }
-      # The other lines that mention it are a pointer list, not the answer, so 15 is enough to show where else to look.
+      # The other lines that mention it are a pointer list, not the answer, so 15 of them, each cut at 240 characters, are
+      # enough to show where else to look.
       m = 0
       for (k = 1; k <= NR; k++) {
         if (shown[k]) continue

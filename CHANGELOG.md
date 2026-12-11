@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.27.1 · 2026-12-11
+
+An audit of 0.27.0 in three passes, then a second check of each finding against real use, found these. Each is fixed at its cause.
+
+- The track's rules no longer get pushed out of the reload. On a track left a while, the report of what changed in the repos (commit lists, changed doc sections) could fill most of the room, and `FEATURE.md` and `CONTEXT.md` were cut at every start: 4 of the author's 8 tracks. Those files now come first, and the report is cut short, with a line saying so. The check measures the files against the room they really get.
+- After the `/compact` that `/trackside:fresh` asks for, the first message no longer offers fresh again with the size from before the compaction. The size is unknown until the next reply.
+- With `.trackside/` above the project folder, the feature's `DECISIONS.md` works again: lookups find its decisions, saves index it, and the reload stops calling it "no longer there".
+- `/trackside:next` checks every pull request a line names. Before, any line that said "merged" or "closed", even as "merged into qa", was skipped whole.
+- A "Read on start" entry like `NOTES.md § Summary` matches a heading that starts with it, such as `## Summary (read first)`. Before, the check sized the whole file and raised it as large. A section no heading matches is reported as missing.
+- In STATE.md's reload, Current, Next step and the Inbox each keep room for the first lines of the ones after them, so a long Current no longer hides Next step. An empty section isn't reported as cut.
+- A save clears only the unsaved-work lines of the chats it was told to fill in for, not those of a chat that ended after this one started.
+- trackside's git reads skip git's optional index lock, so a `git add` or commit running at the same moment no longer fails on `index.lock`.
+- Renaming a track no longer re-delivers Inbox lines its open chats had seen. A chat that ends without answering the offer of a name no longer holds that name's number for other chats.
+- Files trackside rewrites keep their permissions. `allow-edits` reports a settings file of the wrong shape instead of claiming success.
+- The audit and rename skills name the memory folder the way Claude Code does, with every character other than a letter or digit turned into `-`. Fresh and save tell a worktree chat that a chat in the main checkout can save its work. The check names the LESSONS.md template's full path.
+- The test data, evals and examples use a made-up shop (returns, parcel lockers, `checkout/discounts`) instead of details from the author's work project.
+- Docs, comments and tests:
+  - The docs were corrected where they didn't match the code.
+  - Observations about Claude Code's behavior say when they were seen.
+  - Default limits say why they have their value.
+  - Three eval graders were fixed, and three live-suite checks can now fail.
+  - The timing tests take the best of three runs.
+
 ## 0.27.0 · 2026-12-01
 
 A three-pass audit of the whole plugin (correctness, design, and journeys through real hook runs) found about 40 problems. Most came from the same few causes, so this release fixes the causes rather than each symptom.
@@ -39,7 +62,7 @@ Not changed yet: several chats on one track still share one Current and one Next
 
 ## 0.26.3 · 2026-11-24
 
-`/trackside:fresh` in the desktop app keeps the chat on its track again. The app clears a chat by starting it over as a new session, in a new process, as "startup" and without its title, so neither trackside's note at a clear nor the chat's name linked it to its track; the first message brought no name either. A cleared chat then started unbound, and its agent bound it to the track its first message seemed to fit (it picked `reviews/prs` for a code review on `fintech-toolkit/build`). trackside now links each desktop chat to its track by the app's id for the chat in the sidebar (`CLAUDE_CODE_HOST_SESSION_ID`), which a clear keeps, so the chat is back on its track before your first message. Unbinding carries over the same way, and renaming or closing a track updates the link.
+`/trackside:fresh` in the desktop app keeps the chat on its track again. The app clears a chat by starting it over as a new session, in a new process, as "startup" and without its title, so neither trackside's note at a clear nor the chat's name linked it to its track; the first message brought no name either. A cleared chat then started unbound, and its agent bound it to the track its first message seemed to fit (in one case it picked a pull-request review track for a code review that belonged to another track). trackside now links each desktop chat to its track by the app's id for the chat in the sidebar (`CLAUDE_CODE_HOST_SESSION_ID`), which a clear keeps, so the chat is back on its track before your first message. Unbinding carries over the same way, and renaming or closing a track updates the link.
 
 After `/trackside:fresh` in VS Code and the terminal, you type just `/compact`. A new PreCompact hook gives that compaction its instructions, to keep only the current task since the track's files hold the rest. Before, fresh asked you to type them after `/compact`, and in VS Code they didn't reach the compaction: the command ran without them.
 
@@ -49,13 +72,13 @@ After `/trackside:fresh` in VS Code and the terminal, you type just `/compact`. 
 
 ## 0.26.1 · 2026-11-11
 
-The deep review runs on its own at most once a week per track (`TRACKSIDE_REVIEW_DAYS`, default 7; 0 turns it off). Before, it ran whenever a track's notes grew by 10 KB: on busy tracks with about 100 KB of notes that was every day or two (13 reviews of `reviews/prs` in 15 days), and each handed you 8 to 19 items. The 10 KB and two-week triggers still decide whether a review is due once the week has passed, and `/trackside:audit` runs one whenever you ask.
+The deep review runs on its own at most once a week per track (`TRACKSIDE_REVIEW_DAYS`, default 7; 0 turns it off). Before, it ran whenever a track's notes grew by 10 KB: on busy tracks with about 100 KB of notes that was every day or two (13 reviews of one track in 15 days), and each handed you 8 to 19 items. The 10 KB and two-week triggers still decide whether a review is due once the week has passed, and `/trackside:audit` runs one whenever you ask.
 
 ## 0.26.0 · 2026-11-09
 
 After `/clear`, in a fork, or when a new chat starts on a track by its name, you're shown which track it's on: `trackside: this chat is bound to <feature>/<track>.` Before, only the agent was told. A chat the app starts without its name gets the same line at your first message, when it's rebound.
 
-trackside no longer renames chats on its own: no track names as titles, no "(unbound)". The first time a chat is bound to a track, trackside offers once to rename it after the track, in a notice or in the agent's line that says the chat is bound, and renames it only when you reply `rename`. A declined track isn't offered again, and an open offer goes when the chat unbinds or switches. When another chat has that name, the offer is numbered: `wedding-fund/phase-1 · 2`; a fork is offered the next number once. A track whose `CONTEXT.md` says `**Name chats after the track:** no` makes no offers. A `/clear` hands the chat's track, or its unbinding, to the chat it starts, through a note keyed to the Claude Code process both run in, so a chat keeps its track without a name and isn't asked again. Before, the track's name in the title was the link, so every chat on a track had the same title, and in VS Code each `/clear` left another one in the list. A track rename renames only the chats that took its name, and says so in a notice. A chat that took a track's name and then left the track stays off it in a fork.
+trackside no longer renames chats on its own: no track names as titles, no "(unbound)". The first time a chat is bound to a track, trackside offers once to rename it after the track, in a notice or in the agent's line that says the chat is bound, and renames it only when you reply `rename`. A declined track isn't offered again, and an open offer goes when the chat unbinds or switches. When another chat has that name, the offer is numbered: `checkout/discounts · 2`; a fork is offered the next number once. A track whose `CONTEXT.md` says `**Name chats after the track:** no` makes no offers. A `/clear` hands the chat's track, or its unbinding, to the chat it starts, through a note keyed to the Claude Code process both run in, so a chat keeps its track without a name and isn't asked again. Before, the track's name in the title was the link, so every chat on a track had the same title, and in VS Code each `/clear` left another one in the list. A track rename renames only the chats that took its name, and says so in a notice. A chat that took a track's name and then left the track stays off it in a fork.
 
 A deep review's items that need you are settled in the chat. The agent first confirms what it can from the files, git or GitHub, lists the changes to approve at once or skip by number, and asks a real choice as its own question with its recommendation. Before, it pointed you to the review file. The file keeps only what you postpone.
 
@@ -168,7 +191,7 @@ Fixes from an audit of 0.20.0.
 
 ## 0.17.0 · 2026-10-23
 
-- The reload is two hook outputs. Claude Code caps each hook's output at 10,000 characters and measures each hook on its own, so `STATE.md`, with `LESSONS.md` after it on a track whose items start clean, now has an output of its own (`hooks/load-state.sh`), and `FEATURE.md` and `CONTEXT.md` share the other with trackside's instructions. The two hooks run in parallel, so the state hook works out the chat's track the same way, reading only. On TKWW's tracks every file now reloads whole, where the largest used to leave four sections of `STATE.md` out.
+- The reload is two hook outputs. Claude Code caps each hook's output at 10,000 characters and measures each hook on its own, so `STATE.md`, with `LESSONS.md` after it on a track whose items start clean, now has an output of its own (`hooks/load-state.sh`), and `FEATURE.md` and `CONTEXT.md` share the other with trackside's instructions. The two hooks run in parallel, so the state hook works out the chat's track the same way, reading only. On the tracks it was tried on, every file now reloads whole, where the largest used to leave four sections of `STATE.md` out.
 - No more fixed sizes: the 5,000, 2,600, 2,000 and 4,000-byte limits on `STATE.md`, `CONTEXT.md`, `FEATURE.md` and `LESSONS.md` are gone. The check flags a file only when the reload would leave part of it out, names what it would leave out, and asks for a fix about 1,000 bytes under.
 - The reload's routines (`emit_file`, `reload_files`, `reload_state`, `chat_binding`) moved to `common.sh`, so the hooks and the check share them.
 

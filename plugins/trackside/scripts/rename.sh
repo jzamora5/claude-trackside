@@ -50,8 +50,9 @@ while IFS= read -r f; do
   f="$keep/${f#./}"
   # Twice: a match takes the character after it, so a name one character after another is seen only on a second
   # pass.
-  sed -E "${args[@]}" "${args[@]}" "$f" > "$f.tmp" || { rm -f "$f.tmp"; continue; }
-  if cmp -s "$f" "$f.tmp"; then rm -f "$f.tmp"; else mv "$f.tmp" "$f"; updated=$((updated + 1)); fi
+  tmp=$(mktemp "$(state_tmp "$keep")/rename.XXXXXX") || continue
+  sed -E "${args[@]}" "${args[@]}" "$f" > "$tmp" || { rm -f "$tmp"; continue; }
+  if cmp -s "$f" "$tmp"; then rm -f "$tmp"; else replace_with "$tmp" "$f"; updated=$((updated + 1)); fi
 done < <(cd "$keep" && find . -name '*.md' -not -path './.git/*' -not -path './.state/*' -not -path './_archive/*' -not -name INDEX.md)
 echo "Files updated to the new name: $updated"
 
@@ -76,6 +77,10 @@ for b in "$st"/track-*; do
   # The chat's agent still has the old paths, so it's told at its next message.
   printf 'trackside: this chat'"'"'s track was renamed from %s to %s.\t%s was renamed to %s; its files are now in %s/. Use that path from now on.\n' \
     "$v" "$nv" "$v" "$nv" "$(rel "$keep/$nv")" > "$st/notice-$sid"
+  # The Inbox lines it has seen are rewritten like the track's files, so they don't come back to it as new.
+  if [ -f "$st/inbox-$sid" ] && tmp=$(mktemp "$(state_tmp "$keep")/inbox.XXXXXX"); then
+    sed -E "${args[@]}" "${args[@]}" "$st/inbox-$sid" > "$tmp" && mv "$tmp" "$st/inbox-$sid" || rm -f "$tmp"
+  fi
   # What the chat was offered follows the new name too, so a later move to another track still sees the name it took.
   [ "$(cat "$st/name-asked-$sid" 2>/dev/null)" != "$v" ] || printf '%s\n' "$nv" > "$st/name-asked-$sid"
   cur=$(cat "$st/rename-$sid" 2>/dev/null)

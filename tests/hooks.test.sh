@@ -198,11 +198,11 @@ ok "every skill about tracks mentions the word workspace" '[ -z "$(grep -L "work
 
 echo "--- chats the user named"
 nf() { (. "$H/scripts/common.sh"; name_file "$K" "$1"); }
-hook load '{"session_id":"u1","source":"startup","session_title":"CASH-508 withdrawal"}' >/dev/null
-ok "trackside records the name a user gave a chat" '[ "$(cat "$st/seen-u1")" = "CASH-508 withdrawal" ]'
+hook load '{"session_id":"u1","source":"startup","session_title":"Discount totals bug"}' >/dev/null
+ok "trackside records the name a user gave a chat" '[ "$(cat "$st/seen-u1")" = "Discount totals bug" ]'
 out=$(hook bind '{"session_id":"u1","prompt":"/trackside:start shop/tickets"}')
-ok "binding it keeps that name, offers the track's, and remembers its track" '[ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ] && [[ "$(jq -r ".systemMessage // empty" <<<"$out")" == *"reply rename to name this chat"* ]] && [ "$(cat "$st/track-u1")" = shop/tickets ] && [ "$(cat "$(nf "CASH-508 withdrawal")")" = shop/tickets ]'
-out=$(hook load '{"session_id":"u2","source":"clear","session_title":"CASH-508 withdrawal"}')
+ok "binding it keeps that name, offers the track's, and remembers its track" '[ "$(jq -r ".hookSpecificOutput.sessionTitle // empty" <<<"$out")" = "" ] && [[ "$(jq -r ".systemMessage // empty" <<<"$out")" == *"reply rename to name this chat"* ]] && [ "$(cat "$st/track-u1")" = shop/tickets ] && [ "$(cat "$(nf "Discount totals bug")")" = shop/tickets ]'
+out=$(hook load '{"session_id":"u2","source":"clear","session_title":"Discount totals bug"}')
 ok "after /clear the same name finds the track again" '[[ "$out" == *"Active track: shop/tickets"* ]] && [ "$(cat "$st/track-u2")" = shop/tickets ]'
 hook load '{"session_id":"u3","source":"resume","session_title":"shop/research"}' >/dev/null
 ok "a chat titled with a track's name starts on that track" '[ "$(cat "$st/track-u3")" = shop/research ]'
@@ -210,8 +210,8 @@ hook load '{"session_id":"u4","source":"startup","session_title":"My review"}' >
 bash "$H/scripts/bind.sh" "$R" u4 shop/research >/dev/null
 ok "the start skill's bind keeps a named chat's name too" '[ ! -f "$st/title-u4" ] && [ "$(cat "$(nf "My review")")" = shop/research ]'
 out=$(bash "$H/scripts/bind.sh" "$R" u1 off)
-ok "unbinding a named chat keeps its name and remembers it was unbound" '[ "$(bound u1)" = off ] && [ "$(cat "$(nf "CASH-508 withdrawal")")" = off ]'
-out=$(hook load '{"session_id":"u5","source":"clear","session_title":"CASH-508 withdrawal"}')
+ok "unbinding a named chat keeps its name and remembers it was unbound" '[ "$(bound u1)" = off ] && [ "$(cat "$(nf "Discount totals bug")")" = off ]'
+out=$(hook load '{"session_id":"u5","source":"clear","session_title":"Discount totals bug"}')
 ok "so after /clear it stays unbound and isn't bound on its own" '[ "$(bound u5)" = off ] && [[ "$out" == *"The user unbound this chat from its track"* && "$out" != *"bind the chat to it right away"* ]]'
 bash "$H/scripts/bind.sh" "$R" u4 off >/dev/null
 ok "the start skill's off on a named chat remembers it too" '[ "$(bound u4)" = off ] && [ ! -f "$st/title-u4" ] && [ "$(cat "$(nf "My review")")" = off ]'
@@ -656,11 +656,12 @@ ok "the current chat keeps its binding even if its file was old" '[ "$(cat "$st/
 echo "--- closing"
 printf 'x\n' > "$st/stamp-shop@research.docs"; printf 'shop/research\n' > "$st/host-local_a1"; printf 'shop/tickets\n' > "$st/host-local_a2"
 printf 'x\n' > "$st/deep-shop@research"; printf 'shop/research\n' > "$st/rename-s2"
+on_it=$(grep -lx shop/research "$st"/track-* | wc -l | tr -d ' ')
 out=$(bash "$H/scripts/archive.sh" "$R" shop/research)
 ok "closing a track forgets the desktop chats on it, and only those" '[ ! -f "$st/host-local_a1" ] && [ "$(cat "$st/host-local_a2")" = shop/tickets ]'
 rm -f "${st:?}"/host-local_a*
 ok "closing a track moves it into the archive" '[ -f "$K/_archive/shop/research/STATE.md" ] && [ ! -e "$K/shop/research" ] && [[ "$out" == *"Moved .trackside/shop/research to .trackside/_archive/shop/research"* ]]'
-ok "both chats bound to it are unbound, others keep theirs" '[ ! -f "$st/track-s2" ] && [ ! -f "$st/track-s5" ] && [ -f "$st/track-s1" ] && [[ "$out" == *"Chat bindings removed: 2"* ]]'
+ok "both chats bound to it are unbound, others keep theirs" '[ ! -f "$st/track-s2" ] && [ ! -f "$st/track-s5" ] && [ -f "$st/track-s1" ] && [[ "$out" == *"Chat bindings removed: $on_it"* ]] && [ "$on_it" -ge 2 ]'
 ok "with nothing of theirs left there: an open offer of a name, the review's record" '[ ! -f "$st/rename-s2" ] && [ ! -e "$st/deep-shop@research" ]'
 out=$(hook bind '{"session_id":"s2","prompt":"go on"}')
 ok "and each is told at its next message, so its agent writes nothing more to the old files" '[ "$(jq -r .systemMessage <<<"$out")" = "trackside: shop/research was closed, so this chat is no longer bound to a track." ] && [[ "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")" == "shop/research was closed and moved to .trackside/_archive/shop/, so this chat is no longer bound to a track. Write nothing more to its files"* ]]'
@@ -1031,7 +1032,7 @@ ok "an empty Next step" '[[ "$out" == *"Next step is empty"* ]]'
 ok "unmarked Current lines" '[[ "$out" == *"1 Current line(s) are not marked"* ]]'
 ok "tickets without an acceptance check" '[[ "$out" == *"1 open ticket(s) in STATE.md have no acceptance check"* ]]'
 ok "leftover template placeholders" '[[ "$out" == *"1 template placeholder line(s)"* ]]'
-ok "files listed to read that don't exist" '[[ "$out" == *"names files that do not exist: docs/missing.md."* ]]'
+ok "files listed to read that don't exist" '[[ "$out" == *"names files or sections that do not exist: docs/missing.md."* ]]'
 ok "large files read at every start" '[[ "$out" == *"Read at every start but large: NOTES.md (15 KB)"* ]]'
 ok "lines copied into both STATE.md and NOTES.md" '[[ "$out" == *"1 line(s) appear word for word in both STATE.md and NOTES.md"* ]]'
 ok "and Inbox items older than two weeks" '[[ "$out" == *"1 Inbox item(s) are older than two weeks"* ]]'
@@ -1104,7 +1105,9 @@ printf '# Track: app/big\n\n**Read on start:**\n- `NOTES.md`\n\n**Rules for this
 { printf '# State: app/big\n\n## Inbox\n- 2026-10-20 · app/main · a note · affects tickets\n\n## Current\n- [verified] work\n\n## Next step\n- go\n\n## Tickets\n'; for i in $(seq 1 60); do echo "- [ ] T-$i: a ticket with a title long enough to fill the file — acceptance: a test"; done; } > "$AK/app/big/STATE.md"
 for i in $(seq 1 500); do echo "- a reference note line number $i with some words in it"; done > "$AK/app/big/NOTES.md"
 ms() { python3 -I -c 'import subprocess, sys, time; t = time.time(); subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(int((time.time() - t) * 1000))' "$@"; }
-cold=$(ms bash "$H/scripts/audit.sh" "$A" app/big start); warm=$(ms bash "$H/scripts/audit.sh" "$A" app/big save)
+# best <before> <command...>: the fastest of three runs, each after <before>, so a busy machine doesn't fail the test.
+best() { local b=$1 t m=; shift; for _ in 1 2 3; do eval "$b"; t=$(ms "$@"); [ -n "$m" ] && [ "$m" -le "$t" ] || m=$t; done; echo "$m"; }
+cold=$(best 'rm -f "$AS/audit-app@big"' bash "$H/scripts/audit.sh" "$A" app/big start); warm=$(best : bash "$H/scripts/audit.sh" "$A" app/big save)
 ok "a full check of a large track takes under 500 ms (${cold} ms)" '[ "$cold" -lt 500 ]'
 ok "an unchanged track is skipped in under 200 ms (${warm} ms)" '[ "$warm" -lt 200 ]'
 G2=$(mktemp -d "${TMPDIR:-/tmp}/trackside-audit2.XXXXXX"); mkdir -p "$G2/.trackside/app/main"
@@ -1118,7 +1121,7 @@ before=$(head -1 "$G2/.trackside/.state/audit-app@main"); PATH="$D:$PATH" bash "
 ok "a new day rescans an unchanged track, since the Inbox check depends on the date" '[ "$before" != "$after" ]'
 rm -rf "$G2" "$D"
 ok "skills that run trackside's scripts say to run them exactly as written" '[ -z "$(grep -L "Run each command below exactly as written" "$H"/skills/{start,save,done,close,list,current,rename}/SKILL.md)" ]'
-ok "binding prints the check, as every way onto a track does" 'grep -q "reload_head \"\$keep\" \"\$sid\" \"\$target\"" "$H/scripts/bind.sh" && grep -q "audit.sh\" \"\$root\" \"\$b\" start" "$H/scripts/common.sh"'
+ok "binding prints the check, as every way onto a track does" 'grep -q "reload_head \"\$keep\" \"\$sid\" \"\$target\"" "$H/scripts/bind.sh" && grep -q "here_script audit.sh \"\$b\" start" "$H/scripts/common.sh"'
 rm -rf "$A"
 ok "the deep review runs in a separate, read-only context on Sonnet" 'grep -qx "context: fork" "$H/skills/audit/SKILL.md" && grep -qx "agent: trackside:auditor" "$H/skills/audit/SKILL.md" && grep -qx "model: sonnet" "$H/agents/auditor.md" && grep -qx "tools: Read, Grep, Glob" "$H/agents/auditor.md"'
 ok "a chat start or a fresh binding starts the review when it's due" 'grep -q "periodic review of this track is due" "$H/scripts/common.sh" && grep -q "startup|clear|bind)" "$H/scripts/common.sh"'
@@ -1129,52 +1132,52 @@ ok "and the two say the same" 'grep -qF -- "When its list comes back, $(printf "
 ok "the start-of-chat text has no backticks, which bash would run as commands" '! grep -q "add \".*\`" "$H/hooks/load.sh" && ! grep -q "_emit_add \".*\`" "$H/scripts/common.sh"'
 
 echo "--- source docs"
-D=$(mktemp -d "${TMPDIR:-/tmp}/trackside-docs.XXXXXX"); DK="$D/.trackside"; DS="$DK/.state"; DD="$DS/stamp-pay@main.docs"
-mkdir -p "$D/docs" "$DK/pay/main" "$DS"
-rfc() { printf '# Pay RFC\nIntro.\n## Decisions\n| ID | Date | Decision |\n| --- | --- | --- |\n%s\n## KYC form\n%s\n```sh\n# not a heading\n```\n## Notes\nfirst\n%s' "$1" "$2" "$3" > "$D/docs/rfc.md"; }
-rfc '| AD-1 | 2026-10-01 | One account per member |
-| AD-2 | 2026-10-02 | Full SSN, tokenized in the browser |' 'One form.' '## Notes
+D=$(mktemp -d "${TMPDIR:-/tmp}/trackside-docs.XXXXXX"); DK="$D/.trackside"; DS="$DK/.state"; DD="$DS/stamp-ship@main.docs"
+mkdir -p "$D/docs" "$DK/ship/main" "$DS"
+rfc() { printf '# Shipping RFC\nIntro.\n## Decisions\n| ID | Date | Decision |\n| --- | --- | --- |\n%s\n## Returns form\n%s\n```sh\n# not a heading\n```\n## Notes\nfirst\n%s' "$1" "$2" "$3" > "$D/docs/rfc.md"; }
+rfc '| AD-1 | 2026-10-01 | One cart per shopper |
+| AD-2 | 2026-10-02 | Free returns, labels printed at home |' 'One form.' '## Notes
 second
 '
-printf '# Feature: pay\n\n**Source docs:** `docs/rfc.md`, `docs/missing.md`\n\n**Decisions:** `DECISIONS.md` in this folder\n' > "$DK/pay/FEATURE.md"
-printf '# Decisions: pay\n\n## D-001 · 2026-10-20 · One form\n' > "$DK/pay/DECISIONS.md"
-printf '# Track: pay/main\n\n**Goal:** build pay\n' > "$DK/pay/main/CONTEXT.md"
-state pay/main "the KYC form per AD-2 and D-001 [assumed]" "check AD-1, AD-9 and CASH-12" > "$DK/pay/main/STATE.md"
-printf 'pay/main\n' > "$DS/track-d1"
+printf '# Feature: ship\n\n**Source docs:** `docs/rfc.md`, `docs/missing.md`\n\n**Decisions:** `DECISIONS.md` in this folder\n' > "$DK/ship/FEATURE.md"
+printf '# Decisions: ship\n\n## D-001 · 2026-10-20 · One form\n' > "$DK/ship/DECISIONS.md"
+printf '# Track: ship/main\n\n**Goal:** build shipping\n' > "$DK/ship/main/CONTEXT.md"
+state ship/main "the returns form per AD-2 and D-001 [assumed]" "check AD-1, AD-9 and TICK-12" > "$DK/ship/main/STATE.md"
+printf 'ship/main\n' > "$DS/track-d1"
 dh() { printf '%s' "$2" | CLAUDE_PROJECT_DIR="$D" "$H/hooks/$1.sh"; [ "$1" != load ] || printf '%s' "$2" | CLAUDE_PROJECT_DIR="$D" "$H/hooks/load-state.sh"; }
-dsave() { dh track "{\"session_id\":\"d1\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$DK/pay/main/STATE.md\"}}" >/dev/null; }
+dsave() { dh track "{\"session_id\":\"d1\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$DK/ship/main/STATE.md\"}}" >/dev/null; }
 has() { awk -F'\t' -v d="$2" -v k="$3" -v n="$4" '$1 == d && $2 == k && $3 == n { f = 1 } END { exit !f }' "$1"; }
 dsave
-ok "a save records each source doc's sections and the IDs it defines" 'has "$DD" docs/rfc.md s "KYC form" && has "$DD" docs/rfc.md a AD-2 && has "$DD" docs/rfc.md s "Notes (2)" && ! grep -q "not a heading" "$DD"'
-ok "the feature's DECISIONS.md counts as a source doc, and a listed doc that doesn't exist is skipped" 'has "$DD" .trackside/pay/DECISIONS.md a D-001 && ! grep -q missing.md "$DD"'
-out=$(bash "$H/scripts/freshness.sh" "$D" pay/main)
+ok "a save records each source doc's sections and the IDs it defines" 'has "$DD" docs/rfc.md s "Returns form" && has "$DD" docs/rfc.md a AD-2 && has "$DD" docs/rfc.md s "Notes (2)" && ! grep -q "not a heading" "$DD"'
+ok "the feature's DECISIONS.md counts as a source doc, and a listed doc that doesn't exist is skipped" 'has "$DD" .trackside/ship/DECISIONS.md a D-001 && ! grep -q missing.md "$DD"'
+out=$(bash "$H/scripts/freshness.sh" "$D" ship/main)
 ok "unchanged docs are reported in one line" '[[ "$out" == *"Source docs: no changes since STATE.md was last written."* && "$out" == *"No git stamp yet"* ]]'
 before=$(cat "$DD"); dsave
 ok "saving again keeps the lines of a doc that didn't change" '[ "$(cat "$DD")" = "$before" ]'
-rfc '| AD-2 | 2026-10-20 | Last four of the SSN |
-| AD-3 | 2026-10-21 | Payouts at first withdrawal |' 'Two forms.' ''
-out=$(bash "$H/scripts/freshness.sh" "$D" pay/main)
-ok "a changed doc lists the sections and IDs that changed" '[[ "$out" == *"- docs/rfc.md: sections changed: \"Decisions\", \"KYC form\"; removed sections: \"Notes (2)\"; IDs changed: AD-2; new IDs: AD-3; removed IDs: AD-1"* ]]'
+rfc '| AD-2 | 2026-10-20 | Paid returns after 14 days |
+| AD-3 | 2026-10-21 | Refunds at the first scan |' 'Two forms.' ''
+out=$(bash "$H/scripts/freshness.sh" "$D" ship/main)
+ok "a changed doc lists the sections and IDs that changed" '[[ "$out" == *"- docs/rfc.md: sections changed: \"Decisions\", \"Returns form\"; removed sections: \"Notes (2)\"; IDs changed: AD-2; new IDs: AD-3; removed IDs: AD-1"* ]]'
 ok "then the IDs the track cites that changed or are gone" '[[ "$out" == *"cites IDs that changed: AD-2, AD-1 (removed). Check those lines against the docs."* ]]'
 ok "the doc report comes first, so the reload keeps it" '[[ "$(printf "%s\n" "$out" | head -1)" == "Source docs changed since STATE.md was last written."*"lookup skill"* ]]'
 ok "a doc that didn't change isn't listed" '[[ "$out" != *DECISIONS.md* ]]'
-out=$(bash "$H/scripts/audit.sh" "$D" pay/main start)
+out=$(bash "$H/scripts/audit.sh" "$D" ship/main start)
 ok "the check flags cited IDs no source doc mentions" '[[ "$out" == *"cites IDs no source doc mentions: AD-1, AD-9."* ]]'
-ok "but not IDs of a kind the docs don't define, such as ticket keys" '[[ "$out" != *CASH-12* && "$out" != *D-001* ]]'
+ok "but not IDs of a kind the docs don't define, such as ticket keys" '[[ "$out" != *TICK-12* && "$out" != *D-001* ]]'
 out=$(dh load '{"session_id":"d1","source":"resume"}')
 ok "a bound chat is told the source docs are the source of truth, and to read them with the lookup" '[[ "$out" == *"The source docs FEATURE.md lists are the source of truth: before you state, decide or change anything they cover, read it with the trackside lookup skill"* && "$out" == *"cite what you use by ID"* ]]'
 ok "and the reload reports what changed in them" '[[ "$out" == *"- docs/rfc.md: sections changed:"* ]]'
-dsave; out=$(bash "$H/scripts/freshness.sh" "$D" pay/main)
+dsave; out=$(bash "$H/scripts/freshness.sh" "$D" ship/main)
 ok "after the next save, the docs count as unchanged again" '[[ "$out" == *"Source docs: no changes since"* ]]'
 printf 'x\n' >> "$D/docs/rfc.md"; mv "$D/docs/rfc.md" "$D/docs/old-rfc.md"
-out=$(bash "$H/scripts/freshness.sh" "$D" pay/main)
+out=$(bash "$H/scripts/freshness.sh" "$D" ship/main)
 ok "a doc that was moved or deleted is reported" '[[ "$out" == *"- docs/rfc.md: no longer there"* ]]'
 out=$(hook load '{"session_id":"s1","source":"resume"}')
 ok "a feature without source docs gets no such line" '[[ "$out" != *"source of truth"* ]]'
 # About the shape of a real 570 KB RFC: a few hundred sections and IDs, each section a couple of KB.
 awk 'BEGIN { for (i = 1; i <= 300; i++) { printf "## Section %d\n| AD-%d | 2026-10-01 | a decision row |\n", i, i; for (j = 0; j < 22; j++) print "Body text of the section, long enough to make the file about as large as a real RFC is." } }' > "$D/docs/rfc.md"
-cold=$(ms bash -c 'printf "%s" "$1" | CLAUDE_PROJECT_DIR="$2" "$3/hooks/track.sh"' _ "{\"session_id\":\"d1\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$DK/pay/main/STATE.md\"}}" "$D" "$H")
-warm=$(ms bash -c 'printf "%s" "$1" | CLAUDE_PROJECT_DIR="$2" "$3/hooks/track.sh"' _ "{\"session_id\":\"d1\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$DK/pay/main/STATE.md\"}}" "$D" "$H")
+cold=$(best 'rm -f "$DD"' bash -c 'printf "%s" "$1" | CLAUDE_PROJECT_DIR="$2" "$3/hooks/track.sh"' _ "{\"session_id\":\"d1\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$DK/ship/main/STATE.md\"}}" "$D" "$H")
+warm=$(best : bash -c 'printf "%s" "$1" | CLAUDE_PROJECT_DIR="$2" "$3/hooks/track.sh"' _ "{\"session_id\":\"d1\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$DK/ship/main/STATE.md\"}}" "$D" "$H")
 ok "a save that indexes a $(( $(wc -c < "$D/docs/rfc.md") / 1024 )) KB doc takes under 2 s (${cold} ms)" '[ "$cold" -lt 2000 ] && has "$DD" docs/rfc.md a AD-300'
 ok "and once it's indexed, a save takes under 1 s (${warm} ms)" '[ "$warm" -lt 1000 ]'
 rm -rf "$D"
@@ -1196,12 +1199,12 @@ ok "/trackside:current says each item starts clean" '[[ "$out" == *"Each item st
 out=$(bash "$H/scripts/current.sh" "$C" c2)
 ok "and says when items build on the track's history" '[[ "$out" == *"Items build on the track'"'"'s history"* ]]'
 out=$(bash "$H/scripts/audit.sh" "$C" rev/prs start)
-ok "the check flags a clean track without LESSONS.md" '[[ "$out" == *"it has no LESSONS.md: create it from trackside'"'"'s templates/LESSONS.md"* ]]'
+ok "the check flags a clean track without LESSONS.md, naming the template's full path" '[[ "$out" == *"it has no LESSONS.md: create it from $(cd "$H/templates" && pwd -P)/LESSONS.md."* ]]'
 out=$(bash "$H/scripts/audit.sh" "$C" rev/build start)
 ok "but not a track whose items build on each other" '[[ "$out" != *LESSONS.md* ]]'
 today=$(date +%Y-%m-%d); long_ago=$(date -v-120d +%Y-%m-%d 2>/dev/null || date -d "120 days ago" +%Y-%m-%d)
 sed "s/<feature>\/<track>/rev\/prs/" "$H/templates/LESSONS.md" > "$CK/rev/prs/LESSONS.md"
-awk -v t="$today" -v o="$long_ago" '{ print } /^## Lessons/ { print "- Check Union CSS in node_modules · Jest maps CSS away · web · #116 · confirmed " t; print "- Read PRs in a scratch worktree · the checkout lacks @stripe · web · #116 · confirmed " o; print "- An old rule with no date · why · all · #9" } /^## Candidates/ { print "- Codes should be uppercase · seen in #120 on " o }' "$CK/rev/prs/LESSONS.md" > "$CK/l.tmp" && mv "$CK/l.tmp" "$CK/rev/prs/LESSONS.md"
+awk -v t="$today" -v o="$long_ago" '{ print } /^## Lessons/ { print "- Check the shared CSS package in node_modules · Jest maps CSS away · web · #116 · confirmed " t; print "- Read PRs in a scratch worktree · the checkout lacks a private package · web · #116 · confirmed " o; print "- An old rule with no date · why · all · #9" } /^## Candidates/ { print "- Codes should be uppercase · seen in #120 on " o }' "$CK/rev/prs/LESSONS.md" > "$CK/l.tmp" && mv "$CK/l.tmp" "$CK/rev/prs/LESSONS.md"
 out=$(bash "$H/scripts/audit.sh" "$C" rev/prs start)
 ok "it flags lessons not confirmed in 90 days, or never" '[[ "$out" == *"2 lesson(s) in LESSONS.md were not confirmed in the last 90 days"* && "$out" != *"no LESSONS.md"* ]]'
 ok "and candidates that didn't come up again in 60 days" '[[ "$out" == *"1 candidate lesson(s) in LESSONS.md did not come up again in 60 days: move them to NOTES.md."* ]]'
@@ -1309,36 +1312,36 @@ ok "skills run each command on its own, commits included" '! grep -q "add -A &&"
 rm -rf "$X" "$Y"
 
 echo "--- looking up the source docs"
-LU=$(mktemp -d "${TMPDIR:-/tmp}/trackside-lookup.XXXXXX"); LK="$LU/.trackside"; mkdir -p "$LU/docs" "$LK/pay/main" "$LK/.state"
-printf '# Pay RFC\n\n## Decisions\n| ID | Date | Decision |\n| --- | --- | --- |\n| AD-1 | 2026-10-01 | One account per member |\n| AD-2 | 2026-10-02 | The form takes the full SSN; overrides 4.2 |\n\n## 4. KYC\nOne form.\n### 4.2 The form\nIt takes the last four of the SSN (see AD-2).\n```md\n## not a heading\n| AD-1 | in a code block |\n```\n## 5. Payouts\n### 5.1 Payout bank\nCollected at the first withdrawal.\n' > "$LU/docs/rfc.md"
-printf '# Feature: pay\n\n**Source docs:** `docs/rfc.md`\n' > "$LK/pay/FEATURE.md"
-state pay/main none none > "$LK/pay/main/STATE.md"
+LU=$(mktemp -d "${TMPDIR:-/tmp}/trackside-lookup.XXXXXX"); LK="$LU/.trackside"; mkdir -p "$LU/docs" "$LK/ship/main" "$LK/.state"
+printf '# Shipping RFC\n\n## Decisions\n| ID | Date | Decision |\n| --- | --- | --- |\n| AD-1 | 2026-10-01 | One cart per shopper |\n| AD-2 | 2026-10-02 | The window is 30 days; overrides 4.2 |\n\n## 4. Returns\nOne form.\n### 4.2 The window\nIt is 14 days (see AD-2).\n```md\n## not a heading\n| AD-1 | in a code block |\n```\n## 5. Pickup\n### 5.1 Pickup point\nChosen at the first checkout.\n' > "$LU/docs/rfc.md"
+printf '# Feature: ship\n\n**Source docs:** `docs/rfc.md`\n' > "$LK/ship/FEATURE.md"
+state ship/main none none > "$LK/ship/main/STATE.md"
 lu() { bash "$H/scripts/doc-section.sh" "$LU" "$1" "$2"; }
 out=$(lu l1 AD-2)
 ok "an unbound chat is told there's nothing to look in" '[ "$out" = "This chat isn'"'"'t bound to a track, so there are no source docs to look in." ]'
-printf 'pay/main\n' > "$LK/.state/track-l1"
+printf 'ship/main\n' > "$LK/.state/track-l1"
 out=$(lu l1 AD-2)
-ok "an ID prints its decision row with the table's header, citable by line" '[[ "$out" == *"== docs/rfc.md:7 · a row of the table at line 4"*"| ID | Date | Decision |"*"| AD-2 | 2026-10-02 | The form takes the full SSN; overrides 4.2 |"* ]]'
-ok "then the other lines that mention it, where an older section may disagree" '[[ "$out" == *"other lines that mention AD-2"*"It takes the last four of the SSN (see AD-2)."* ]]'
+ok "an ID prints its decision row with the table's header, citable by line" '[[ "$out" == *"== docs/rfc.md:7 · a row of the table at line 4"*"| ID | Date | Decision |"*"| AD-2 | 2026-10-02 | The window is 30 days; overrides 4.2 |"* ]]'
+ok "then the other lines that mention it, where an older section may disagree" '[[ "$out" == *"other lines that mention AD-2"*"It is 14 days (see AD-2)."* ]]'
 out=$(lu l1 AD-1)
 ok "a row inside a code block isn't read as a decision, only listed as a mention" '[ "$(printf "%s\n" "$out" | grep -c "^== .*a row of the table")" = 1 ] && [[ "$out" == *"other lines that mention AD-1"*"15: | AD-1 | in a code block |"* ]]'
-out=$(lu l1 "payout bank")
-ok "heading words print that section, up to the next heading of its level or higher" '[[ "$out" == *"== docs/rfc.md:18-19 · 5.1 Payout bank"*"Collected at the first withdrawal."* ]]'
-out=$(lu l1 "KYC")
-ok "a section includes its subsections, and a ## line in a code block doesn't end it" '[[ "$out" == *"== docs/rfc.md:9-16 · 4. KYC"*"### 4.2 The form"*"## not a heading"* && "$out" != *"Payout bank"* ]]'
-out=$(lu l1 "first withdrawal")
-ok "words in no heading fall back to the lines that hold them" '[[ "$out" == *"other lines that contain it"*"19: Collected at the first withdrawal."* ]]'
-out=$(lu l1 "bank payout")
-ok "heading words match in any order" '[[ "$out" == *"== docs/rfc.md:18-19 · 5.1 Payout bank"* ]]'
+out=$(lu l1 "pickup point")
+ok "heading words print that section, up to the next heading of its level or higher" '[[ "$out" == *"== docs/rfc.md:18-19 · 5.1 Pickup point"*"Chosen at the first checkout."* ]]'
+out=$(lu l1 "Returns")
+ok "a section includes its subsections, and a ## line in a code block doesn't end it" '[[ "$out" == *"== docs/rfc.md:9-16 · 4. Returns"*"### 4.2 The window"*"## not a heading"* && "$out" != *"Pickup point"* ]]'
+out=$(lu l1 "first checkout")
+ok "words in no heading fall back to the lines that hold them" '[[ "$out" == *"other lines that contain it"*"19: Chosen at the first checkout."* ]]'
+out=$(lu l1 "point pickup")
+ok "heading words match in any order" '[[ "$out" == *"== docs/rfc.md:18-19 · 5.1 Pickup point"* ]]'
 out=$(lu l1 AD-2)
 ok "several matches are listed first, each with where it is" '[[ "$out" == "Matches (2):"$'"'"'\n'"'"'"- docs/rfc.md:7 · a row of the table at line 4"$'"'"'\n'"'"'"- docs/rfc.md: other lines that mention AD-2"$'"'"'\n'"'"'"== docs/rfc.md:7"* ]]'
-out=$(lu l1 "payout bank")
+out=$(lu l1 "pickup point")
 ok "a single match isn't" '[[ "$out" == "== docs/rfc.md:18-19"* ]]'
 { for i in $(seq 1 70); do printf '## Rule %s\n%s\n' "$i" "$(printf 'filler %.0s' $(seq 1 30))"; done; } > "$LU/docs/rules.md"
-printf '# Feature: pay\n\n**Source docs:** `docs/rfc.md`, `docs/rules.md`\n' > "$LK/pay/FEATURE.md"
+printf '# Feature: ship\n\n**Source docs:** `docs/rfc.md`, `docs/rules.md`\n' > "$LK/ship/FEATURE.md"
 out=$(lu l1 "rule")
 ok "a cut keeps the list of matches, up to 50, ahead of the text" '[ "$(printf "%s" "$out" | wc -c)" -le 8100 ] && [[ "$out" == "Matches (70):"*"- docs/rules.md:"*"Rule 50"$'"'"'\n'"'"'"… and 20 more: use more words, or an ID, to narrow it"*"[Cut at 8,000 bytes: read the rest in the docs, at the matches listed first.]" ]]'
-printf '# Feature: pay\n\n**Source docs:** `docs/rfc.md`\n' > "$LK/pay/FEATURE.md"
+printf '# Feature: ship\n\n**Source docs:** `docs/rfc.md`\n' > "$LK/ship/FEATURE.md"
 out=$(lu l1 "nothing like this")
 ok "and nothing matching says so" '[[ "$out" == "Nothing in the source docs matches"* ]]'
 ok "the lookup skill runs it pre-approved, and tells the chat to follow newer decisions" 'grep -q "Bash(bash \"\${CLAUDE_SKILL_DIR}/../../scripts/doc-section.sh\" \*)" "$H/skills/lookup/SKILL.md" && grep -q "Newer decisions override older sections" "$H/skills/lookup/SKILL.md"'
@@ -1477,6 +1480,117 @@ rm -rf "$Z"
 
 rm -rf "$Y"
 
+echo "--- regressions from the 2026-12-11 audit"
+V=$(mktemp -d "${TMPDIR:-/tmp}/trackside-1211.XXXXXX"); VK="$V/.trackside"; VS="$VK/.state"
+( cd "$V" && bash "$H/evals/_fixture/sandbox.sh" >/dev/null ); mkdir -p "$VS"
+vh() { printf '%s' "$2" | CLAUDE_PROJECT_DIR="${3:-$V}" "$H/hooks/$1.sh"; [ "$1" != load ] || printf '%s' "$2" | CLAUDE_PROJECT_DIR="${3:-$V}" "$H/hooks/load-state.sh"; }
+vctx() { jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$1"; }
+
+# A /compact writes no reply before the next message, so the size the last reply had is from before it.
+printf 'demo/tickets\n' > "$VS/track-v1"; VT="$V/v1.jsonl"
+bnd "$VT" auto 200000; tx "$VT" 185000
+# The JSON goes through a variable: bash 3.2 keeps the backslashes of \" inside a nested $( ) in double quotes.
+j=$(printf '{"session_id":"v1","prompt":"go on","transcript_path":"%s"}' "$VT"); out=$(vctx "$(vh bind "$j")")
+ok "(setup) at 92% of where the chat compacts, the chat is offered a fresh one" '[[ "$out" == "This chat'"'"'s context is about 185K tokens"* ]]'
+touch "$VS/fresh-v1"; vh compact '{"session_id":"v1","trigger":"manual"}' >/dev/null; bnd "$VT" manual 185000
+vh load '{"session_id":"v1","source":"compact"}' >/dev/null
+j=$(printf '{"session_id":"v1","prompt":"ok continue","transcript_path":"%s"}' "$VT"); out=$(vctx "$(vh bind "$j")")
+ok "right after the compaction fresh asked for, the size from before it brings no new offer" '[[ "$out" != *"Offer once"* ]]'
+out=$(. "$H/scripts/common.sh"; context_usage "$VT")
+ok "the size is unknown until the next reply" '[ "${out%% *}" = 0 ]'
+tx "$VT" 40000; out=$(. "$H/scripts/common.sh"; context_usage "$VT")
+ok "and comes back with it" '[ "${out%% *}" = 40000 ]'
+
+# The trackside folder above the project folder, with the feature's DECISIONS.md.
+printf 'demo/tickets\n' > "$VS/track-v2"
+err=$(printf '{"session_id":"v2","tool_name":"Edit","tool_input":{"file_path":"%s"},"cwd":"%s"}' "$VK/demo/tickets/STATE.md" "$V/api" | CLAUDE_PROJECT_DIR="$V/api" "$H/hooks/track.sh" 2>&1 >/dev/null)
+ok "with .trackside/ above the project folder, a save indexes DECISIONS.md without an error" '[ -z "$err" ] && grep -q "^.trackside/demo/DECISIONS.md	a	D-001" "$VS/stamp-demo@tickets.docs"'
+out=$(cd "$V/api" && bash "$H/scripts/doc-section.sh" "$V/api" v2 D-001)
+ok "lookup finds its decisions, by a path the agent can open from where it works" '[[ "$out" == "== $(cd "$V" && pwd -P)/.trackside/demo/DECISIONS.md:"*"D-001"* ]]'
+out=$(cd "$V/api" && bash "$H/scripts/freshness.sh" "$V/api" demo/tickets)
+ok "and the next start doesn't call it gone" '[[ "$out" != *"no longer there"* ]]'
+sed "s#^\\.trackside/#$(cd "$V" && pwd -P)/.trackside/#" "$VS/stamp-demo@tickets.docs" > "$V/d" && mv "$V/d" "$VS/stamp-demo@tickets.docs"
+out=$(cd "$V/api" && bash "$H/scripts/freshness.sh" "$V/api" demo/tickets)
+ok "a stamp from before 0.27.1, with the full path, reads the same" '[[ "$out" == *"Source docs: no changes"* ]]'
+
+# The track's files come before the repos' report in the reload.
+printf '# Feature: demo\n\n**Repos:** api, web\n\n%s\n' "$(head -c 3000 /dev/zero | tr '\0' 'f')" > "$VK/demo/FEATURE.md"
+printf '# Track: demo/tickets\n**Goal:** g\n\n%s\n**Rules for this track:**\n- THE LAST RULE\n' "$(head -c 3000 /dev/zero | tr '\0' 'c')" > "$VK/demo/tickets/CONTEXT.md"
+vh track "{\"session_id\":\"v3\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$VK/demo/tickets/STATE.md\"}}" >/dev/null
+for r in api web; do for i in $(seq 1 8); do q "$V/$r" commit --allow-empty -m "a long commit subject number $i that describes the change in enough words to fill one line of the report"; done; done
+printf 'demo/tickets\n' > "$VS/track-v3"
+out=$(printf '{"session_id":"v3","source":"startup"}' | CLAUDE_PROJECT_DIR="$V" "$H/hooks/load.sh")
+ok "a long repos' report gives way to FEATURE.md and CONTEXT.md, and says so" '[[ "$out" == *"THE LAST RULE"* && "$out" == *"[The rest of this report is left out, to keep the track'"'"'s files in the reload.]"* && "$out" != *"[Cut"*"CONTEXT.md"* ]] && [ "$(printf "%s" "$out" | wc -c)" -lt 10000 ]'
+out=$(bash "$H/scripts/audit.sh" "$V" demo/tickets start)
+ok "and the check agrees the files fit" '[[ "$out" != *"FEATURE.md is"* && "$out" != *"CONTEXT.md is"* ]]'
+( cd "$V" && git -C .trackside checkout -q -- demo/FEATURE.md demo/tickets/CONTEXT.md 2>/dev/null )
+
+# A save clears only the gaps it was told to fill.
+note_dir_v() { printf '%s/unsaved-demo@tickets' "$VS"; }
+for s in vx vb; do printf 'demo/tickets\n' > "$VS/track-$s"; done
+vh track "{\"session_id\":\"vx\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$V/api/app.js\"}}" >/dev/null
+vh stop '{"session_id":"vx","stop_hook_active":false}' >/dev/null; vh end '{"session_id":"vx","reason":"other"}' >/dev/null
+vh track "{\"session_id\":\"vb\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$V/web/index.html\"}}" >/dev/null
+vh stop '{"session_id":"vb","stop_hook_active":false}' >/dev/null
+vh load '{"session_id":"va","source":"startup","session_title":"demo/tickets"}' >/dev/null
+vh end '{"session_id":"vb","reason":"other"}' >/dev/null
+vh track "{\"session_id\":\"va\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$VK/demo/tickets/STATE.md\"}}" >/dev/null
+ok "a save clears the gap it was told to fill, and keeps the line of a chat that ended after it started" '[ "$(ls "$(note_dir_v)" 2>/dev/null)" = vb ]'
+rm -rf "$(note_dir_v)"
+
+# A long Current keeps room for Next step.
+cp "$VK/demo/tickets/STATE.md" "$V/state.bak"
+{ printf '# State\n\n## Inbox\n\n## Current\n'; for i in $(seq 1 150); do echo "- [assumed] current line $i with enough words to take some room in the file"; done; printf '\n## Next step\n- NEXTMARK run the tests\n'; } > "$VK/demo/tickets/STATE.md"
+out=$(vh load-state '{"session_id":"v3","source":"resume"}')
+ok "a Current too long to load whole is cut short, and Next step still loads" '[[ "$out" == *NEXTMARK* && "$out" == *"[Cut short to stay under the hook output limit: Current."* ]] && [ "$(printf "%s" "$out" | wc -c)" -lt 10000 ]'
+ok "an empty section isn't reported as cut" '[[ "$out" != *"Cut short to stay under the hook output limit: Inbox"* && "$out" != *"limit: Next step"* ]]'
+cp "$V/state.bak" "$VK/demo/tickets/STATE.md"
+
+# A "Read on start" entry names a section by the start of its heading.
+{ printf '# Notes\n\n## Summary (read first)\n- short\n\n## Reference\n'; head -c 20000 /dev/zero | tr '\0' 'r'; printf '\n'; } > "$VK/demo/tickets/NOTES.md"
+printf '# Track: demo/tickets\n**Goal:** g\n\n**Read on start:**\n- `.trackside/demo/tickets/NOTES.md` § Summary; the rest only when needed\n' > "$VK/demo/tickets/CONTEXT.md"
+out=$(bash "$H/scripts/audit.sh" "$V" demo/tickets start)
+ok "a section named by the start of its heading is sized by that section" '[[ "$out" != *"Read at every start but large"* && "$out" != *"do not exist"* ]]'
+printf '# Track: demo/tickets\n**Goal:** g\n\n**Read on start:**\n- `.trackside/demo/tickets/NOTES.md` § Glossary\n' > "$VK/demo/tickets/CONTEXT.md"
+out=$(bash "$H/scripts/audit.sh" "$V" demo/tickets start)
+ok "and one no heading matches is reported missing, not sized by the whole file" '[[ "$out" == *"names files or sections that do not exist: .trackside/demo/tickets/NOTES.md § Glossary."* && "$out" != *"Read at every start but large"* ]]'
+( cd "$V" && git -C .trackside checkout -q -- demo/tickets/CONTEXT.md 2>/dev/null ); rm -f "$VK/demo/tickets/NOTES.md"
+
+ok "trackside's git reads skip git's optional index lock" '[ "$(. "$H/scripts/common.sh"; printf "%s" "$GIT_OPTIONAL_LOCKS")" = 0 ]'
+
+# Pull requests: each mention counts, not the line.
+GB="$V/gh-bin"; mkdir -p "$GB"; printf '#!/bin/sh\necho "MERGED 2026-12-01"\n' > "$GB/gh"; chmod +x "$GB/gh"
+printf '# Feature: demo\n\n**Repos:** api, web\n' > "$VK/demo/FEATURE.md"
+printf '%s\n' '/^## Done log/a' '- T-5 · api#12 (merged 2026-11-30), web#40, and origin/qa merged into the branch' . w q | ed -s "$VK/demo/tickets/STATE.md"
+chmod 644 "$VK/demo/tickets/STATE.md"
+out=$(PATH="$GB:$PATH" bash "$H/scripts/prs.sh" "$V" demo/tickets)
+ok "a pull request on a line that says merged elsewhere is still checked, and one already marked isn't" '[ "$out" = "web#40: merged 2026-12-01" ] && grep -q "web#40 (merged 2026-12-01)" "$VK/demo/tickets/STATE.md" && [ "$(grep -o "api#12 (merged" "$VK/demo/tickets/STATE.md" | wc -l | tr -d " ")" = 1 ]'
+ok "marking keeps STATE.md's permissions" '[ "$(stat -f %Lp "$VK/demo/tickets/STATE.md")" = 644 ]'
+( cd "$V" && git -C .trackside checkout -q -- demo/FEATURE.md demo/tickets/STATE.md 2>/dev/null )
+
+# Renaming a track doesn't bring back Inbox lines a chat has seen.
+sed 's|^## Inbox$|## Inbox\n- 2026-12-01 · demo/research · prices in cents · affects demo/tickets T-1|' "$VK/demo/tickets/STATE.md" > "$V/s" && mv "$V/s" "$VK/demo/tickets/STATE.md"
+printf 'demo/tickets\n' > "$VS/track-v4"; vh load '{"session_id":"v4","source":"startup"}' >/dev/null
+bash "$H/scripts/rename.sh" "$V" demo/tickets discounts >/dev/null
+out=$(vctx "$(vh bind '{"session_id":"v4","prompt":"go on"}')")
+ok "a renamed track's Inbox lines the chat already saw don't come back as new" '[[ "$out" == *"was renamed to demo/discounts"* && "$out" != *"New in demo/discounts"* ]]'
+bash "$H/scripts/rename.sh" "$V" demo/discounts tickets >/dev/null
+
+# An open offer of a name ends with its chat.
+vh bind '{"session_id":"v5","prompt":"/trackside:start demo/research"}' >/dev/null; vh end '{"session_id":"v5","reason":"clear"}' >/dev/null
+out=$(vh bind '{"session_id":"v6","prompt":"/trackside:start demo/research"}' | jq -r '.systemMessage // empty')
+ok "an offer the chat never answered doesn't hold its number after the chat ends" '[[ "$out" == *"\"demo/research\" after its track"* ]] && [ ! -f "$VS/rename-v5" ]'
+
+# allow-edits on a settings file of the wrong shape.
+mkdir -p "$V/.claude"; printf '{"permissions":{"allow":"Bash(ls)"}}\n' > "$V/.claude/settings.local.json"
+out=$(bash "$H/scripts/allow-edits.sh" "$V" 2>&1; echo "exit=$?")
+ok "allow-edits says it couldn't add the rule when the settings have the wrong shape, and leaves no temp file" '[[ "$out" == *"Couldn'"'"'t add the rule"*"exit=1" ]] && [ "$(ls "$V/.claude" | wc -l | tr -d " ")" = 1 ]'
+
+# Skills.
+ok "the audit and rename skills name the memory folder the way Claude Code does, dots included" '[ "$(grep -l "every character other than a letter or digit turned into" "$H"/skills/{audit,rename}/SKILL.md | wc -l | tr -d " ")" = 2 ]'
+ok "fresh and save tell a worktree chat that a chat in the main checkout can save its work" 'grep -q "a chat in the main checkout can save it" "$H/skills/fresh/SKILL.md" && grep -q "If it says the chat runs in a worktree, stop" "$H/skills/save/SKILL.md"'
+rm -rf "$V"
+
 echo "--- each rule has one home"
 while IFS=$'\t' read -r phrase home copies why; do
   case "$phrase" in ''|'#'*) continue ;; esac
@@ -1489,18 +1603,15 @@ done < "$(dirname "$0")/rule-homes.tsv"
 
 echo "--- skill commands"
 ok "nothing refers to a custom trackside folder anymore" '! grep -rq TRACKSIDE_FOLDER "$H"'
-ok "skills run commands from the project root, not the working directory" '[ -z "$(grep -n "PWD" "$H"/skills/*/SKILL.md | grep -v "freshness.sh")" ]'
+ok "skills run commands from the project root, not the working directory" '[ -z "$(grep -n "PWD" "$H"/skills/*/SKILL.md)" ]'
 missing=""
 for f in "$H"/skills/*/SKILL.md; do
   allow=$(grep -m1 "^allowed-tools:" "$f")
   for s in $(grep -o "scripts/[a-z-]*\.sh" "$f" | sort -u); do
     [[ "$allow" == *"Bash(bash \"\${CLAUDE_SKILL_DIR}/../../$s\" *)"* ]] || missing="$missing ${f#$H/}:$s"
   done
-  if grep -q 'git -C "${CLAUDE_PROJECT_DIR}/.trackside" commit' "$f"; then
-    [[ "$allow" == *'Bash(git -C "${CLAUDE_PROJECT_DIR}/.trackside" commit *)'* ]] || missing="$missing ${f#$H/}:commit"
-  fi
 done
-ok "every skill pre-approves the trackside scripts and .trackside commits it runs${missing:+ (missing:$missing)}" '[ -z "$missing" ]'
+ok "every skill pre-approves the trackside scripts it runs, and none commits .trackside itself${missing:+ (missing:$missing)}" '[ -z "$missing" ] && ! grep -q "git -C" "$H"/skills/*/SKILL.md'
 ok "done marks the ticket done only after the commit is approved, and stops on a failed check" 'grep -q "Until then, the ticket stays open" "$H/skills/done/SKILL.md" && grep -q "If any of them fails, report it and stop" "$H/skills/done/SKILL.md"'
 ok "next checks only the repos the ticket touches" 'grep -q "in each repo the ticket touches" "$H/skills/next/SKILL.md"'
 ok "save, and so fresh, first checks the work fits the track, asks once, and moves the chat with its work" 'grep -q "check that the work fits the track" "$H/skills/save/SKILL.md" && grep -q "ask the user once which track to save it to" "$H/skills/save/SKILL.md" && grep -q "\"<feature>/<track>\" move\`" "$H/skills/save/SKILL.md" && grep -q "checks first that this chat" "$H/skills/fresh/SKILL.md"'

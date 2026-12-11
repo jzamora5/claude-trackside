@@ -5,4 +5,4 @@ timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill, Bash, Agent]
 ---
 
-/trackside:start demo/tickets Why did we build our own KYC form instead of using the embedded onboarding component?
+/trackside:start demo/tickets Why did we build our own label service instead of using the carrier's hosted label page?

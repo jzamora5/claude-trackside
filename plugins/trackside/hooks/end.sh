@@ -12,6 +12,8 @@ if [ "$reason" = clear ]; then
     rm -f "${st:?}/cleared-$PPID"
   fi
 fi
+# An offer of a name the chat never answered would otherwise hold its number for other chats until housekeeping.
+rm -f "${st:?}/rename-${sid:?}" "${st:?}/rename-shown-${sid:?}"
 [ -n "$binding" ] && [ -f "$st/dirty-$sid" ] && [ -z "$worktree" ] || exit 0
 note_set "$keep" "$binding" "$sid" ended
 exit 0

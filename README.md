@@ -38,7 +38,7 @@ To use it in one project only, add this to that project's `.claude/settings.json
 
 ## What it does
 
-- **Saves on its own.** When a chat edits files or does research, a hook asks it to update the state before it replies, at most every 15 minutes, so nothing depends on anyone remembering. [Details](docs/how-it-works.md#saving-what-the-gate-covers)
+- **Saves on its own.** When a chat edits files or does research, a hook asks it to update the state before it replies, at most every 15 minutes, so nothing depends on anyone remembering. [Details](docs/how-it-works.md#saving)
 - **Organizes work by feature.** Several chats can work on one feature at once, as tracks for tickets, research or reviews, and pass decisions to each other. [Details](docs/how-it-works.md#binding-a-chat-to-a-track)
 - **Checks the state against reality.** Each save stamps the repos, so the next chat sees new commits, branch changes and uncommitted files before it trusts the state. [Details](docs/how-it-works.md#reloading)
 - **Keeps your docs the source of truth.** The agent reads the exact text of your RFC or spec with `/trackside:lookup` instead of trusting a summary, and is told which sections changed. [Details](docs/how-it-works.md#source-docs-and-decisions)
@@ -135,7 +135,7 @@ Session handoff tools write a summary when you ask for one, for one session or o
 
 ## Status
 
-Version 0.27.0, early ([changelog](CHANGELOG.md)). Until 0.15.0 the plugin was called keep; two other Claude Code plugins use that name, and Claude Code runs the hooks of only one enabled plugin per name.
+Version 0.27.1, early ([changelog](CHANGELOG.md)). Until 0.15.0 the plugin was called keep; two other Claude Code plugins use that name, and Claude Code runs the hooks of only one enabled plugin per name.
 
 - **Hooks and scripts:** tested with simulated hook inputs (`bash tests/hooks.test.sh`) on macOS's bash 3.2.
 - **Agent behavior:** 30 behaviors are checked in real headless sessions with `claude plugin eval` (`bash tests/evals.sh`, cases in `plugins/trackside/evals/`).

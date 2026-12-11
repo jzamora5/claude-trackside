@@ -1,4 +1,4 @@
 schema_version: "1.1"
-name: doc-q-full-ssn
+name: doc-q-pickup-point
 context:
   scaffold_script: scaffold.sh

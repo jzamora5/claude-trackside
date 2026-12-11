@@ -89,7 +89,13 @@ case "$fp" in
     # The save fills this chat's own unsaved work, and the gaps the reload asked it to fill; the lines of other chats
     # that are still open stay for them.
     note_drop "$keep" "$binding" "$sid"
-    [ ! -f "$st/gap-$sid" ] || note_drop "$keep" "$binding" left
+    # Only the lines of the chats the reload asked this one to fill in for: a chat that ended since was never filled in.
+    # An empty gap file is from before 0.27.1, which recorded no chats.
+    if [ -s "$st/gap-$sid" ]; then
+      while IFS= read -r s; do [[ "$s" =~ ^[A-Za-z0-9._-]+$ ]] && note_drop "$keep" "$binding" "$s"; done < "$st/gap-$sid"
+    elif [ -f "$st/gap-$sid" ]; then
+      note_drop "$keep" "$binding" left
+    fi
     chat_reset "$keep" "$sid" work
     rm -f "${st:?}/nudged-${sid:?}" "${st:?}/owed-${sid:?}" "${st:?}/gap-${sid:?}"
     touch "$st/saved-$sid"

@@ -64,11 +64,11 @@ fits() {
 checks() {
   local s n missing big p path day now docs defined gone part
   # The reload has no fixed size limits: STATE.md, with LESSONS.md on a clean track, gets a hook output of its own,
-  # and FEATURE.md and CONTEXT.md share the other with trackside's messages, which take up to about 3,500 bytes.
+  # and FEATURE.md and CONTEXT.md share the other with trackside's rules and the repos' report, which gives way to them.
   part=$(reload_state "$keep" "$track")
   fits "$part" "$state" state-fit "move older lines of its largest sections to NOTES.md, such as the oldest Done-log lines, settled Gotchas and handled Inbox lines"
   [ ! -f "$lessons" ] || fits "$part" "$lessons" lessons-fit "merge or replace lessons rather than adding more"
-  part=$(reload_files "$keep" "$track" $(( reload_budget - 3500 )))
+  part=$(reload_files "$keep" "$track" "$(files_room "$keep" "$track")")
   fits "$part" "$feature" feature-fit "move detail into the tracks or a source doc"
   fits "$part" "$context" context-fit "move reference lists to NOTES.md"
   [ -n "$(section_line "$state" "Next step")" ] || printf 'next-step\tNext step is empty: write one concrete action (the file and function to touch, or the command to run).\n'
@@ -93,7 +93,12 @@ checks() {
       missing="${missing:+$missing, }$p"
     elif [ "$kind" = start ] && [ -f "$path" ]; then
       # An entry that names a section, such as "`NOTES.md` § Summary", loads only that section.
-      if [ "$sect" != - ] && [ -n "$(section "$path" "$sect")" ]; then n=$(section "$path" "$sect" | wc -c | tr -d ' '); else n=$(size "$path"); fi
+      if [ "$sect" = - ]; then
+        n=$(size "$path")
+      elif ! n=$(section_named "$path" "$sect" | wc -c | tr -d ' '); then
+        missing="${missing:+$missing, }$p § $sect"
+        continue
+      fi
       # 15 KB is more than the reload's whole budget for one file, so a file that size costs more at every start than
       # the track's own files.
       label="$p"
@@ -105,7 +110,7 @@ checks() {
     listed_at "$feature" "Read on start" "$keep/$f" start
     listed_at "$context" "Read on start" "$keep/$track" start
   )
-  [ -n "$missing" ] && printf 'missing-path\tFEATURE.md or CONTEXT.md names files that do not exist: %s.\n' "$missing"
+  [ -n "$missing" ] && printf 'missing-path\tFEATURE.md or CONTEXT.md names files or sections that do not exist: %s.\n' "$missing"
   [ -n "$big" ] && printf 'big-read\tRead at every start but large: %s. The deep review can propose a short summary to load instead.\n' "$big"
   if [ -f "$notes" ]; then
     n=$(awk 'NR == FNR { if (length($0) >= 40) seen[$0] = 1; next } length($0) >= 40 && !/^#/ && !/<!--/ && ($0 in seen)' "$notes" "$state" | wc -l | tr -d ' ')
@@ -117,6 +122,7 @@ checks() {
   if [ -n "$docs" ]; then
     defined=$(printf '%s\n' "$docs" | while IFS= read -r p; do cat "$p"; done \
       | awk '(/^\|[ \t]*\**[A-Z]+-[0-9]+/ || /^#+[ \t]/) && match($0, /[A-Z]+-[0-9]+/) { s = substr($0, RSTART, RLENGTH); sub(/-.*/, "", s); print s }' | sort -u | tr '\n' ' ')
+    # The first ten are enough to start rechecking, and keep the start message short.
     gone=$(comm -23 <(ids_in "$state" "$context" | awk -v p=" $defined" '{ s = $0; sub(/-.*/, "", s); if (index(p, " " s " ")) print }') \
       <(printf '%s\n' "$docs" | while IFS= read -r p; do ids_in "$p"; done | sort -u) | head -10 | paste -sd ',' - | sed 's/,/, /g')
     [ -n "$gone" ] && printf 'id-missing\tSTATE.md or CONTEXT.md cites IDs no source doc mentions: %s. Check each with the trackside lookup skill: fix the line if the docs renamed or removed it, or ask the user whether to record it in the docs if it is new.\n' "$gone"
@@ -136,7 +142,7 @@ checks() {
   [ "$n" -gt 0 ] && printf 'inbox-stale\t%s Inbox item(s) are older than two weeks: ask the user how to handle them, or until when to put them off.\n' "$n"
   starts_clean "$keep" "$track" || return 0
   if [ ! -f "$lessons" ]; then
-    printf 'lessons-missing\tEach item on this track starts clean, but it has no LESSONS.md: create it from trackside'"'"'s templates/LESSONS.md.\n'
+    printf 'lessons-missing\tEach item on this track starts clean, but it has no LESSONS.md: create it from %s.\n' "$(canon "$ts_scripts/../templates/LESSONS.md")"
     return 0
   fi
   # stale_lines <section> <days>: how many lines in that section of LESSONS.md have no date, or a last date
@@ -170,11 +176,12 @@ if [ "$mode" = due ] || [ "$mode" = reviewed ]; then
     rm -f "$deep.started"
     exit 0
   fi
-  # A deep review is due when the notes grew by 10 KB since the last one, or two weeks passed with changes, but at most
-  # once every TRACKSIDE_REVIEW_DAYS days (default 7; 0 turns automatic reviews off): on a busy track the notes grow
-  # 10 KB in a day or two, and daily reviews handed the user about ten items each time, while what a review catches
-  # builds up over days. It's recorded only once its result is handled, so a result lost to /clear is retried. A review
-  # takes minutes, so one started in the last hour is still running, and one older than that was lost.
+  # A deep review is due when the notes grew by 10 KB, about a page of new notes, since the last one, or two weeks
+  # passed with changes, but at most once every TRACKSIDE_REVIEW_DAYS days (default 7; 0 turns automatic reviews off):
+  # on a busy track the notes grow 10 KB in a day or two, and daily reviews handed the user about ten items each time,
+  # while what a review catches builds up over days. It's recorded only once its result is handled, so a result lost to
+  # /clear is retried. A review takes minutes, so one started in the last hour is still running, and one older than that
+  # was lost.
   days="${TRACKSIDE_REVIEW_DAYS:-7}"
   [[ "$days" =~ ^[0-9]+$ ]] || days=7
   [ "$days" != 0 ] || exit 0
@@ -218,6 +225,7 @@ done <<< "$issues"
 printf '%s\n' "$issues" | cut -f1 > "$told"
 # An issue that needs the user counts as raised once it was printed, until its text changes; one that's gone is dropped,
 # so it's raised again if it comes back.
+tmp=$(mktemp "$(state_tmp "$keep")/raised.XXXXXX") || exit 0
 { cat "$raised" 2>/dev/null; printf '%s' "$printed"; } | grep -xF -f <(printf '%s\n' "$issues") \
-  | grep -E "^($(printf '%s' "$ask_keys" | tr ' ' '|'))"$'\t' | sort -u > "$raised.new"
-mv "$raised.new" "$raised"
+  | grep -E "^($(printf '%s' "$ask_keys" | tr ' ' '|'))"$'\t' | sort -u > "$tmp"
+mv "$tmp" "$raised"

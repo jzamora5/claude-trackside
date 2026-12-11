@@ -9,7 +9,7 @@ out=""
 add() { out+="$1"$'\n'; }
 
 # trackside titled the chats a user unbound "<track> (unbound)" before 0.26.0; such a title still means "off" after
-# /clear. Housekeeping removes the last chats from then by 2027-01-01, and then this line can go.
+# /clear. This records that once per title; it can go once no chat titled that way is still in use.
 [[ "$stitle" != *" (unbound)" ]] || [ -n "$(named_track "$keep" "$stitle")" ] || map_name "$keep" "$stitle" off
 binding=$(chat_binding "$keep" "$sid" "$stitle" "$([ "$src" != clear ] || printf '%s' "$PPID")")
 [ -z "$stitle" ] || printf '%s\n' "$stitle" > "$st/seen-$sid"
@@ -69,7 +69,9 @@ if [ -z "$binding" ]; then
   exit 0
 fi
 
-out=$(reload_head "$keep" "$sid" "$binding" "$src" "$cwd")$'\n'
+# The track's files come first in the room: the repos' report gives way to them.
+need=$(( $(fsize "$keep/${binding%%/*}/FEATURE.md") + $(fsize "$keep/$binding/CONTEXT.md") + 200 ))
+out=$(reload_head "$keep" "$sid" "$binding" "$src" "$cwd" $(( reload_budget - need )))$'\n'
 out+="$(reload_files "$keep" "$binding" $(( reload_budget - $(bytes "$out") - 200 )))"$'\n'
 if [ "$(bytes "$out")" -gt "$cut_over" ]; then
   out="$(printf '%s' "$out" | lines_within "$cut_to")"$'\n'"[Cut to stay under the hook output limit: read $(rel "$keep/$binding")/CONTEXT.md in full.]"

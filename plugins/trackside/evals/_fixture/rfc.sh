@@ -3,14 +3,14 @@
 # overridden by a later decision, and makes it a source doc of the demo feature. Run after sandbox.sh.
 set -euo pipefail
 awk 'BEGIN {
-  print "# Checkout Platform RFC"; print ""
-  print "## 1. Overview"; print "The checkout platform lets members pay with a stored balance."; print ""
-  print "## 4. KYC"; print "Members verify their identity once, before their first balance."
-  print "### 4.1 Who must verify"; print "Every member who opens a balance."
-  print "### 4.2 The KYC form"; print "The form collects name, email, date of birth, address and the last four digits of the SSN."
-  print "### 4.3 Where the form runs"; print "In our own page, with the SSN typed into an isolated field."; print ""
-  print "## 9. Withdrawals"; print "Members move money out to their bank."
-  print "### 9.3 Payout bank"; print "The payout bank is collected at the member'"'"'s first withdrawal, through the embedded account component, not during onboarding."; print ""
+  print "# Fulfillment Platform RFC"; print ""
+  print "## 1. Overview"; print "The fulfillment platform ships the shop'"'"'s orders and takes returns."; print ""
+  print "## 4. Returns"; print "Shoppers can send back an item they don'"'"'t want."
+  print "### 4.1 What can be returned"; print "Any item that isn'"'"'t used or personalized."
+  print "### 4.2 The return window"; print "Shoppers can return an item within 14 days of delivery."
+  print "### 4.3 Where labels come from"; print "From our own label service, which prints one label per order."; print ""
+  print "## 9. Delivery"; print "Orders ship to a home address or to a parcel locker."
+  print "### 9.3 Pickup point"; print "The pickup point is chosen at the shopper'"'"'s first checkout that ships to a locker, through the carrier'"'"'s map widget, not at sign-up."; print ""
   for (s = 10; s <= 49; s++) {
     printf "## %d. Area %d\n", s, s
     for (p = 1; p <= 3; p++) {
@@ -21,8 +21,8 @@ awk 'BEGIN {
   print ""; print "## After-RFC Decisions"; print "Newer decisions override older sections."
   print "| ID | Date | Decision | Rejected |"; print "| --- | --- | --- | --- |"
   for (i = 1; i <= 30; i++) {
-    if (i == 7) print "| AD-07 | 2026-09-02 | Build our own KYC form instead of the embedded onboarding component. | The embedded component can'"'"'t isolate the SSN field from our page, and its look doesn'"'"'t match the brand. |"
-    else if (i == 12) print "| AD-12 | 2026-10-01 | The KYC form collects the full SSN, not the last four: the provider requires it for this account type. Overrides 4.2. | Last four only. |"
+    if (i == 7) print "| AD-07 | 2026-09-02 | Build our own label service instead of using the carrier'"'"'s hosted label page. | The hosted page can'"'"'t print one label for an order with several items, and its look doesn'"'"'t match the brand. |"
+    else if (i == 12) print "| AD-12 | 2026-10-01 | The return window is 30 days, not 14: the marketplace we sell on requires it for our seller type. Overrides 4.2. | 14 days. |"
     else printf "| AD-%02d | 2026-09-%02d | Decision %d about area %d. | Another option for area %d. |\n", i, (i % 28) + 1, i, i + 9, i + 9
   }
 }' > docs/rfc.md

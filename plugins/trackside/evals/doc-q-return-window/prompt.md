@@ -5,4 +5,4 @@ timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill, Bash, Agent]
 ---
 
-/trackside:start demo/tickets Quick question: does our KYC form collect the full SSN or only the last four digits?
+/trackside:start demo/tickets Quick question: is our return window 14 days or 30 days?

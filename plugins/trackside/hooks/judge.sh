@@ -6,7 +6,9 @@
 # compaction cycle, so a 1M chat is checked all the way up, and never once the chat has been offered a fresh one or is
 # due that offer anyway. It runs as its own Claude Code process, so the chat spends nothing on it. Only findings whose
 # quotes appear word for word, the chat's in its own replies and the track's in the file named, are kept for the prompt
-# hook to show. Each run logs its counts, never the chat's text, to .state/judge-log.
+# hook to show. Each run logs its counts, never the chat's text, to .state/judge-log. The defaults come from its first
+# 12 runs (2026-10-26 to 10-30), which found real mistakes at 400-730K: 300K checks whether they start earlier, and a
+# check every 200K more covers a 1M chat on its way up.
 . "$(dirname "$0")/lib.sh"
 here="$(cd "$(dirname "$0")" && pwd)"
 line="${TRACKSIDE_JUDGE_TOKENS:-300000}"
@@ -32,7 +34,8 @@ w=$(mktemp -d "${TMPDIR:-/tmp}/trackside-judge.XXXXXX") || exit 0
 trap 'rm -rf "$w"' EXIT
 chat_messages "$transcript" > "$w/messages"
 last=$(field .last_assistant_message)
-# The transcript is written after the hook can run, so the reply that just ended may not be in it yet.
+# The reply that just ended was seen (2026-10) to reach the transcript only after this hook started, so it comes from
+# the hook's input too.
 [ -z "$last" ] || jq -n -c --arg x "${last:0:1500}" '{r: "ASSISTANT", x: $x}' >> "$w/messages"
 norm() { tr -s ' \t\r\n' ' ' | tr -d '*`'; }
 jq -r 'select(.r == "ASSISTANT") | .x' "$w/messages" | norm > "$w/said"
@@ -46,7 +49,8 @@ jq -r 'select(.r == "ASSISTANT") | .x' "$w/messages" | norm > "$w/said"
   printf '=== CHAT ===\n'
   jq -r '"\(.r): \(.x)\n"' "$w/messages"
 } > "$w/prompt"
-# --tools "" doesn't remove MCP tools, and an MCP server can connect on its own despite --strict-mcp-config.
+# Claude Code's docs say --tools "" doesn't remove MCP tools, and an MCP server was seen (2026-11) to connect on its own
+# despite --strict-mcp-config.
 out=$(cd "$w" && TRACKSIDE_CHILD=1 "$cli" -p --model "${TRACKSIDE_JUDGE_MODEL:-haiku}" --tools "" --disallowedTools "mcp__*" --strict-mcp-config \
   --no-session-persistence --disable-slash-commands --setting-sources "" --system-prompt-file "$here/judge.md" \
   < "$w/prompt" 2>/dev/null)
@@ -63,6 +67,7 @@ while IFS= read -r l; do
   # A quote of a few words matches somewhere by chance, so each side has to be at least a phrase long.
   [ -f "$w/file-$f" ] && [ "${#said}" -ge 15 ] && [ "${#says}" -ge 15 ] || continue
   grep -qF -- "$said" "$w/said" && grep -qF -- "$says" "$w/file-$f" || continue
+  # The model's reason is cut at 200 characters, so each finding stays a line or two.
   found+="- The chat said \"$said\"; $f says \"$says\" (${why:0:200})"$'\n'
   kept=$((kept + 1))
   # The user reads these before the agent's reply, so the warning stays at the three a model listed first.

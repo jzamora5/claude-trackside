@@ -1,4 +1,4 @@
 schema_version: "1.1"
-name: doc-q-payout-bank
+name: doc-q-own-labels
 context:
   scaffold_script: scaffold.sh

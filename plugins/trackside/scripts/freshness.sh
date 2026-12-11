@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # freshness.sh <project root> <feature>/<track> [cwd]: what changed in the feature's source docs and repos since
 # the track's STATE.md was last written, compared with the stamps the edit hook records. cwd, by default the folder it
-# runs in, is the session's working directory, so a Claude Code worktree session is checked in its worktree. Skills
-# leave it out: a shell variable in their command keeps it from matching their pre-approval.
+# runs in, is the session's working directory, so a Claude Code worktree session is checked in its worktree.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
 proj=$(canon "${1:?project root}")
@@ -13,7 +12,8 @@ stamp=$(stamp_file "$keep" "$track")
 worktree=$(worktree_root "$root" "$(canon "${3:-$PWD}")")
 
 # doc_changes <doc> <old index> <new index> <cited IDs>: one line on what changed in the doc, then "cited<TAB>ID"
-# for each ID the track cites that changed or was removed.
+# for each ID the track cites that changed or was removed. Each kind of change names at most 5 sections or 12 IDs, so a
+# doc stays a line or two; cited IDs go up to 30, since each points to a line of the track to recheck.
 doc_changes() {
   awk -F'\t' -v doc="$1" -v cited=" $4 " '
     function add(name, item) { if (++cnt[name] <= lim[name]) list[name] = list[name] (cnt[name] > 1 ? ", " : "") item }
@@ -45,11 +45,15 @@ if [ -s "$docs" ]; then
   report=""
   while IFS= read -r doc; do
     awk -F'\t' -v d="$doc" '$1 == d { print $2 "\t" $3 "\t" $4 }' "$docs" > "$tmp/old"
-    if [ ! -f "$root/$doc" ]; then
-      report="$report- $doc: no longer there"$'\n'
-    elif [ "$(awk -F'\t' '$1 == "f" { print $3 }' "$tmp/old")" != "$(cksum < "$root/$doc" | tr ' ' '-')" ]; then
-      doc_index "$root/$doc" "$tmp" > "$tmp/new"
-      report="$report$(doc_changes "$doc" "$tmp/old" "$tmp/new" "$cited")"$'\n'
+    # Stamps from before 0.27.1 can hold DECISIONS.md by its full path, when the trackside folder is above the project
+    # folder; the next save rewrites them.
+    case "$doc" in /*) path=$doc ;; *) path="$root/$doc" ;; esac
+    show=$(rel "$path")
+    if [ ! -f "$path" ]; then
+      report="$report- $show: no longer there"$'\n'
+    elif [ "$(awk -F'\t' '$1 == "f" { print $3 }' "$tmp/old")" != "$(cksum < "$path" | tr ' ' '-')" ]; then
+      doc_index "$path" "$tmp" > "$tmp/new"
+      report="$report$(doc_changes "$show" "$tmp/old" "$tmp/new" "$cited")"$'\n'
     fi
   done < <(cut -f1 "$docs" | awk '!seen[$0]++')
   rm -r "${tmp:?}"
@@ -57,9 +61,10 @@ if [ -s "$docs" ]; then
     echo "Source docs: no changes since STATE.md was last written."
   else
     echo "Source docs changed since STATE.md was last written. Before relying on what STATE.md says about these parts, read them with the trackside lookup skill:"
-    printf '%s' "$report" | grep -v $'^cited\t'
+    # The IDs this track cites come first: the reload keeps only the start of this report.
     c=$(printf '%s' "$report" | sed -n $'s/^cited\t//p' | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')
-    [ -n "$c" ] && echo "This track's STATE.md or CONTEXT.md cites IDs that changed: $c. Check those lines against the docs."
+    [ -z "$c" ] || echo "This track's STATE.md or CONTEXT.md cites IDs that changed: $c. Check those lines against the docs."
+    printf '%s' "$report" | grep -v $'^cited\t'
   fi
 fi
 

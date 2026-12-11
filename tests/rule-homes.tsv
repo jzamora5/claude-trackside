@@ -16,3 +16,7 @@ Run each command below exactly as written	skills/start/SKILL.md	skills/close/SKI
 which happens when a chat moves	skills/start/SKILL.md	skills/audit/SKILL.md skills/digest/SKILL.md skills/list/SKILL.md	every skill that builds a .trackside path itself loads on its own; the others get the folder from where.sh
 loads it whole	skills/save/SKILL.md	templates/CONTEXT.md templates/FEATURE.md templates/LESSONS.md	each template carries the rule for its own file, and save keeps STATE.md under it
 never by pointing to the file	skills/audit/SKILL.md	scripts/common.sh	the same: the reload and the bind script carry the handling for a review they start
+date · from · what changed · affects	skills/save/SKILL.md	skills/done/SKILL.md templates/STATE.md	done and save each record decisions that affect another track, and the template shows the Inbox line's form
+trackside commits it at the end of the turn	skills/save/SKILL.md	skills/done/SKILL.md	done and save each tell the agent not to commit the trackside folder itself
+with the options rejected and why	skills/save/SKILL.md	scripts/common.sh skills/done/SKILL.md	the reload, done and save each ask for decisions to be recorded this way
+marked [verified] or [assumed]	hooks/track.sh	hooks/bind.sh scripts/audit.sh	the save request at an edit and at the next message each ask for it, and the check names the lines that lack it

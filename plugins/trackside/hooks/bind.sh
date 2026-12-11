@@ -6,9 +6,9 @@
 # and the offer of a fresh chat when its context has grown.
 . "$(dirname "$0")/lib.sh"
 
-# A title the user gives a chat after it starts reaches this hook before SessionStart sees it. After /clear, a chat with
-# a title finds its track only by it. An unbound chat's title is left alone: other chats may share it, and the chat's
-# own "off" already carries over.
+# A title the user gives a chat after it starts was seen (2026-11) to reach this hook before SessionStart sees it. After
+# /clear, a chat with a title finds its track only by it. An unbound chat's title is left alone: other chats may share
+# it, and the chat's own "off" already carries over.
 if [ -n "$stitle" ] && [ "$stitle" != "$(cat "$st/seen-$sid" 2>/dev/null)" ]; then
   printf '%s\n' "$stitle" > "$st/seen-$sid"
   [ -z "$binding" ] || title_map "$keep" "$sid" "$binding"
