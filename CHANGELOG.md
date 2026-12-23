@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.1 · 2026-12-23
+
+- A review held for uncommitted changes now tells the agent to commit only the files that belong to the change, and to tell the user about anything else in the way. It no longer suggests removing files, which could have led an agent to delete work or commit stray files to get past the hold.
+- Every hold also tells the agent to keep the commit in the brief. A brief without one starts unchecked, and its reviewers can't tell what's new.
+
 ## 0.29.0 · 2026-12-23
 
 Three independent reviews of 0.28.0 found that its review gate would hold normal review briefs and let others start unchecked: it guessed the code under review from every path in a brief, and trusted only the test runs it started itself. The gate is redesigned around one rule: it holds a review only when it's sure which commit is under review and that the commit isn't ready.

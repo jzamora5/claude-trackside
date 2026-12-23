@@ -55,7 +55,7 @@ while IFS=$'\t' read -r top name head; do
   items=""
   dirty=$(repo_status "$top")
   [ -z "$dirty" ] || items="$items
-  - It has uncommitted changes, and the reviewer reads the files on disk: $(printf '%s\n' "$dirty" | head -n 5 | cut -c4- | paste -sd, - | sed 's/,/, /g')$([ "$(printf '%s\n' "$dirty" | wc -l)" -le 5 ] || printf ', and more'). Commit them, or remove the ones that aren't part of the change."
+  - It has uncommitted changes, and the reviewer reads the files on disk: $(printf '%s\n' "$dirty" | head -n 5 | cut -c4- | paste -sd, - | sed 's/,/, /g')$([ "$(printf '%s\n' "$dirty" | wc -l)" -le 5 ] || printf ', and more'). Commit the files that belong to this change. Don't delete or commit anything else; if other files are in the way, tell the user."
   while IFS= read -r k; do
     [ -n "$k" ] || continue
     printf '%s' "$first" | grep -qxF -- "$k" && continue
@@ -71,5 +71,5 @@ if [ -z "$todo" ]; then
   exit 0
 fi
 jq -n --arg r "trackside: this review can't start yet. The track's Checks before review ($(rel "$keep/$binding")/CONTEXT.md) aren't met for the commit it reviews:$todo
-Then start the same review again. If the user wants it to start anyway, they can type /trackside:skip-checks." \
+Keep the commit in the brief: reviewers need it to know what's new. Then start the same review again. If the user wants it to start anyway, they can type /trackside:skip-checks." \
   '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'

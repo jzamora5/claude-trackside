@@ -1639,7 +1639,7 @@ out=$(gate "$(ain g1 "Review the docs diff in $G/docs at $(wh "$G/docs").")")
 ok "nor a review of a repo the track doesn't list" '[ -z "$out" ]'
 out=$(gate "$(ain g1 "$(brief "$W")")")
 ok "a review of a commit whose branch had no pre-pr run is held, naming the checkout, its commit and the step" '[ "$(dec "$out")" = deny ] && [[ "$(why "$out")" == *"- web at $(wh "$W") ($W):"*"fintech-ai:pre-pr hasn'"'"'t run on this branch. Run it first with \"$W\" in its arguments, or have this reviewer run it as the first pass."* ]]'
-ok "and says how to go on, and how the user can skip it" '[[ "$(why "$out")" == *"Then start the same review again. If the user wants it to start anyway, they can type /trackside:skip-checks."* ]]'
+ok "and says to keep the commit in the brief, how to go on, and how the user can skip it" '[[ "$(why "$out")" == *"Keep the commit in the brief: reviewers need it to know what'"'"'s new. Then start the same review again. If the user wants it to start anyway, they can type /trackside:skip-checks."* ]]'
 out=$(gate "$(ain g1 "Audit the change in $W at $(wh "$W").")")
 ok "a brief worded as an audit is a review too" '[ "$(dec "$out")" = deny ]'
 out=$(gate "$(ain g1 "$(brief "$W") Notes are in $GK/shop/web/STATE.md and $G/docs.")")
@@ -1655,10 +1655,10 @@ printf 'two\n' > "$W/app.js"
 out=$(gate "$(sin g1 fintech-ai:pre-pr "Check $W before its PR.")")
 ok "a listed skill run on uncommitted changes isn't recorded, and the agent is told" '[ ! -s "$GS/checks" ] && [[ "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")" == *"web ($W) has uncommitted changes, so this fintech-ai:pre-pr run isn'"'"'t counted"* ]]'
 out=$(gate "$(ain g1 "$(brief "$W")")")
-ok "a review of uncommitted changes is held, naming the files" '[[ "$(why "$out")" == *"uncommitted changes, and the reviewer reads the files on disk: app.js. Commit them"* ]]'
+ok "a review of uncommitted changes is held, naming the files" '[[ "$(why "$out")" == *"uncommitted changes, and the reviewer reads the files on disk: app.js. Commit the files that belong to this change. Don'"'"'t delete or commit anything else; if other files are in the way, tell the user."* ]]'
 for i in 1 2 3 4 5 6; do touch "$W/new$i.md"; done
 out=$(gate "$(ain g1 "$(brief "$W")")")
-ok "and names five of them at most" '[[ "$(why "$out")" == *"new4.md, and more. Commit"* ]]'
+ok "and names five of them at most" '[[ "$(why "$out")" == *"new4.md, and more. Commit the files"* ]]'
 rm -f "$W"/new?.md; q "$W" checkout app.js
 out=$(gate "$(sin g1 fintech-ai:pre-pr "Check the change for T-1, base main." "$W")")
 ok "a listed skill whose arguments name no checkout is recorded for the one the chat works in" '[ -z "$out" ] && grep -q "^$(git -C "$W" rev-parse HEAD)	skill:fintech-ai:pre-pr	main	" "$GS/checks"'
