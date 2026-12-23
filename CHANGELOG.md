@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.0 · 2026-12-23
+
+- Reviews can wait until the code is ready for them. A track's `CONTEXT.md` can list, under "Checks before review", the repos whose code reviews wait, each with its test command, and the skills that run first, such as a pre-PR check. A reviewer subagent briefed on one of those repos starts only once the checkout it names has no uncommitted changes, is at the commit the brief names, passed its tests on that commit, and had each listed skill run on it or on an earlier commit of the same branch. Otherwise it doesn't start, and the agent is told what's missing and the command to run, before any review time is spent.
+- `scripts/checks.sh` runs a checkout's tests and records a pass for its commit in `.trackside/.state/checks`, only when they pass and the checkout didn't change while they ran. A listed skill is recorded when it starts on a committed checkout its arguments name.
+- A fix after a review round needs only its tests again, since the skill is the first pass. A branch made from another one's commits needs its own run.
+
 ## 0.27.1 · 2026-12-11
 
 An audit of 0.27.0 in three passes, then a second check of each finding against real use, found these. Each is fixed at its cause.

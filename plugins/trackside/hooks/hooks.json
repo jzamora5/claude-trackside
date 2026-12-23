@@ -97,6 +97,17 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task|Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/gate.sh",
+            "args": [],
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionEnd": [

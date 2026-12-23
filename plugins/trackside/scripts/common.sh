@@ -932,3 +932,79 @@ untracked_newer() {
 lines_within() { LC_ALL=C awk -v b="$1" '{ n += length($0) + 1; if (n > b) exit; print }'; }
 
 bytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
+
+# Checks before review. A track's CONTEXT.md can list, under "**Checks before review:**", the repos whose code reviews
+# wait for checks, with each repo's test command, and the skills that must run first:
+#   - web: `npm test`
+#   - skill: fintech-ai:pre-pr
+# review_checks <CONTEXT.md>: one line per entry, "repo<TAB><name><TAB><test command>" or "skill<TAB><name>". A repo
+# with no command, or "none", has no tests to wait for.
+review_checks() {
+  awk '
+    /^[[:space:]]*(\*\*)?[Cc]hecks before review/ { on = 1; next }
+    on && /^[[:space:]]*[-*][[:space:]]/ {
+      l = $0; sub(/^[[:space:]]*[-*][[:space:]]+/, "", l); gsub(/`/, "", l)
+      i = index(l, ":"); if (!i) next
+      k = substr(l, 1, i - 1); v = substr(l, i + 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", k); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      if (tolower(v) == "none" || v == "-") v = ""
+      if (k == "skill") { split(v, w, /[[:space:]]+/); if (w[1] != "") print "skill\t" w[1] }
+      else if (k != "") print "repo\t" k "\t" v
+      next
+    }
+    on && NF { on = 0 }' "$1" 2>/dev/null
+}
+
+# checkout_of <path>: "<top level><TAB><repo name>" for the git checkout a path is in. A repo is named by the folder of
+# its main checkout, so its worktrees, wherever they are, have the same name.
+checkout_of() {
+  local d="$1" top common
+  [ -d "$d" ] || d=$(dirname "$d")
+  top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) || return 1
+  common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  [ "${common%/.git}" != "$common" ] || return 1
+  common=${common%/.git}
+  printf '%s\t%s\n' "$(canon "$top")" "${common##*/}"
+}
+
+# checkouts_in <text>: the checkouts the text names a path in, once each, as checkout_of prints them. A path is taken
+# without a trailing :line, and one that doesn't exist is skipped.
+checkouts_in() {
+  local p
+  printf '%s\n' "$1" | grep -oE '/[^][[:space:]"'"'"'`<>(){}|,;*]+' | sed -E 's/(:[0-9]+)+$//; s/[.:]+$//' | awk '!seen[$0]++' \
+    | while IFS= read -r p; do [ -e "$p" ] && checkout_of "$p"; done | awk -F'\t' '!seen[$1]++'
+}
+# of_repos <repo names, one per line>: the checkouts on stdin that belong to those repos.
+of_repos() { names="$1" awk -F'\t' 'BEGIN { n = split(ENVIRON["names"], a, "\n"); for (i = 1; i <= n; i++) want[a[i]] } $2 in want'; }
+
+# branch_at <checkout>: its branch, or for a detached checkout the first branch at its commit.
+branch_at() {
+  git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null \
+    || git -C "$1" for-each-ref --points-at HEAD --format='%(refname:short)' refs/heads 2>/dev/null | head -n 1
+}
+
+# The checks that passed, one line each: commit, check ("tests" or "skill:<name>"), branch, time, checkout.
+ledger() { printf '%s/.state/checks' "$1"; }
+ledger_add() {
+  local sha br
+  sha=$(git -C "$2" rev-parse HEAD 2>/dev/null) || return 1
+  br=$(branch_at "$2")
+  printf '%s\t%s\t%s\t%s\t%s\n' "$sha" "$3" "${br:--}" "$(date +%s)" "$2" >> "$(ledger "$1")"
+}
+
+# check_passed <keep> <checkout> <check>: tests count only on the commit they ran on. A skill also counts on an earlier
+# commit of the same branch: it's the first pass, and the passes after it are reviews. The branch has to match, since a
+# merged branch's commits are also earlier commits of every branch made from it later.
+check_passed() {
+  local head br sha c b
+  head=$(git -C "$2" rev-parse HEAD 2>/dev/null) || return 1
+  [ -f "$(ledger "$1")" ] || return 1
+  br=$(branch_at "$2")
+  while IFS=$'\t' read -r sha c b _; do
+    [ "$c" = "$3" ] || continue
+    [ "$sha" = "$head" ] && return 0
+    [ "${3%%:*}" = skill ] && [ -n "$br" ] && [ "$b" = "$br" ] \
+      && git -C "$2" merge-base --is-ancestor "$sha" "$head" 2>/dev/null && return 0
+  done < "$(ledger "$1")"
+  return 1
+}

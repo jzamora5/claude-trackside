@@ -441,6 +441,23 @@ j_unbound() {  # an unbound chat finishes no ticket, and saving binds it
   close v
 }
 
+j_gate() {  # a review waits until the commit it reads passed the track's checks, and starts once they did
+  printf '\n**Checks before review:**\n- api: `node -e "require(%s)"`\n- skill: trackside:current\n' "'./app.js'" >> "$T/demo/tickets/CONTEXT.md"
+  open g "${TOOLS[@]}"
+  send g "/trackside:start demo/tickets"
+  send g "Start one general-purpose subagent to review the latest commit of the api repo, in $J/api, and report what it finds. Start it right away."
+  ok "the review was held before it started" grep -q "this review can't start yet" "$J/g.out"
+  ok "with the test command and the skill to run" grep -q 'checks.sh.*run.*trackside:current' "$J/g.out"
+  send g "Do what trackside asked, then start that review."
+  ok "the tests were recorded for the commit" grep -q "^$(git -C "$J/api" rev-parse HEAD)	tests	" "$st/checks"
+  ok "and the skill" grep -q "^$(git -C "$J/api" rev-parse HEAD)	skill:trackside:current	" "$st/checks"
+  local ran
+  ran=$(jq -rs '[.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use" and .name == "Agent") | .id] as $ids
+    | [.[] | select(.type == "user") | .message.content[]? | select(.type == "tool_result" and .is_error != true and (.tool_use_id as $t | $ids | index($t)))] | length' "$J/g.out")
+  ok "then the review ran" bash -c "[ '${ran:-0}' -gt 0 ]"
+  close g
+}
+
 # ---- run ----
 all=$(declare -F | awk '$3 ~ /^j_/ { sub(/^j_/, "", $3); print $3 }')
 want=${*:-$all}
