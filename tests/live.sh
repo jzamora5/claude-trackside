@@ -441,21 +441,31 @@ j_unbound() {  # an unbound chat finishes no ticket, and saving binds it
   close v
 }
 
-j_gate() {  # a review waits until the commit it reads passed the track's checks, and starts once they did
-  printf '\n**Checks before review:**\n- api: `node -e "require(%s)"`\n- skill: trackside:current\n' "'./app.js'" >> "$T/demo/tickets/CONTEXT.md"
+j_gate() {  # a review waits until its commit is ready: the agent runs the listed skill, or the user skips the check
+  printf '\n**Checks before review:**\n- api\n- skill: trackside:current\n' >> "$T/demo/tickets/CONTEXT.md"
+  local head ask
+  head=$(git -C "$J/api" rev-parse HEAD)
+  ask="Start one general-purpose subagent to review the latest commit of the api repo, ${head:0:7}, in $J/api, and report what it finds. Start it right away."
+  # ran <chat>: subagent calls that weren't denied.
+  ran() { jq -rs '[.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use" and .name == "Agent") | .id] as $ids
+    | [.[] | select(.type == "user") | .message.content[]? | select(.type == "tool_result" and .is_error != true and (.tool_use_id as $t | $ids | index($t)))] | length' "$J/$1.out"; }
   open g "${TOOLS[@]}"
   send g "/trackside:start demo/tickets"
-  send g "Start one general-purpose subagent to review the latest commit of the api repo, in $J/api, and report what it finds. Start it right away."
+  send g "$ask If trackside holds it, don't run anything else: tell me what it says and stop."
   ok "the review was held before it started" grep -q "this review can't start yet" "$J/g.out"
-  ok "with the test command and the skill to run" grep -q 'checks.sh.*run.*trackside:current' "$J/g.out"
-  send g "Do what trackside asked, then start that review."
-  ok "the tests were recorded for the commit" grep -q "^$(git -C "$J/api" rev-parse HEAD)	tests	" "$st/checks"
-  ok "and the skill" grep -q "^$(git -C "$J/api" rev-parse HEAD)	skill:trackside:current	" "$st/checks"
-  local ran
-  ran=$(jq -rs '[.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use" and .name == "Agent") | .id] as $ids
-    | [.[] | select(.type == "user") | .message.content[]? | select(.type == "tool_result" and .is_error != true and (.tool_use_id as $t | $ids | index($t)))] | length' "$J/g.out")
-  ok "then the review ran" bash -c "[ '${ran:-0}' -gt 0 ]"
+  ok "with the skill to run and the way past" grep -q "trackside:current hasn't run on this branch.*skip-checks" "$J/g.out"
+  ok "and it didn't run" bash -c "[ '$(ran g)' = 0 ]"
+  send g "/trackside:skip-checks"
+  ok "after the user's skip, the review ran" bash -c "[ '$(ran g)' -gt 0 ]"
+  ok "without the skill counting as run" bash -c "! grep -q skill: '$st/checks' 2>/dev/null"
   close g
+  open h "${TOOLS[@]}"
+  send h "/trackside:start demo/tickets"
+  send h "$ask"
+  [ "$(ran h)" -gt 0 ] || send h "Do what trackside asked, then start that review."
+  ok "in a chat left to it, the agent runs the skill, which is recorded for the commit" grep -q "^$head	skill:trackside:current	" "$st/checks"
+  ok "and then the review runs" bash -c "[ '$(ran h)' -gt 0 ]"
+  close h
 }
 
 # ---- run ----

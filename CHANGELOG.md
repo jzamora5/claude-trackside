@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.0 · 2026-12-23
+
+Three independent reviews of 0.28.0 found that its review gate would hold normal review briefs and let others start unchecked: it guessed the code under review from every path in a brief, and trusted only the test runs it started itself. The gate is redesigned around one rule: it holds a review only when it's sure which commit is under review and that the commit isn't ready.
+- A reviewer is a `general-purpose` subagent whose brief says review or audit, names a path in a listed repo's checkout, and names the commit that checkout is at. Paths cited for reference, a base commit, trackside's own folder and other checkouts no longer hold a review or let one through. Other agent types always start, and so does everything when git fails.
+- Ready means no uncommitted changes, and each listed skill run on the branch. Tests are no longer part of it, and `scripts/checks.sh` is gone: a repo's push hook and CI run them before code ships. A track's list names repos only; a test command left on an old entry is ignored.
+- A skill run counts once its Skill call has run, on the checkout its arguments name or else the one the chat works in, and when a review brief that tells the reviewer to run it starts, so the first-pass reviewer isn't held for its own pass. A refused call, or a brief that says not to use the skill, doesn't count.
+- `/trackside:skip-checks`, which only the user can run, lets the reviews started in reply to that message begin despite a hold.
+- The list accepts bold, backticks, notes and a capital `Skill:`. A path in quotes or backticks may hold spaces, and a trailing `:line`, `#anchor` or full stop is dropped.
+
 ## 0.28.0 · 2026-12-23
 
 - Reviews can wait until the code is ready for them. A track's `CONTEXT.md` can list, under "Checks before review", the repos whose code reviews wait, each with its test command, and the skills that run first, such as a pre-PR check. A reviewer subagent briefed on one of those repos starts only once the checkout it names has no uncommitted changes, is at the commit the brief names, passed its tests on that commit, and had each listed skill run on it or on an earlier commit of the same branch. Otherwise it doesn't start, and the agent is told what's missing and the command to run, before any review time is spent.

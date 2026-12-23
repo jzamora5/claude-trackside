@@ -169,7 +169,7 @@ ok "without jq, binding says trackside's hooks are off" '[[ "$out" == *"Bound th
 out=$(bash "$H/scripts/bind.sh" "$R" j2 shop/research)
 ok "with jq it doesn't" '[[ "$out" != *jq* ]]'
 rm -rf "$B"; rm -f "$st/track-b1" "$st/track-b2" "$st/track-j1" "$st/track-j2" "$st"/title-*
-ok "the agent can run every skill, close included, when the user asks" '! grep -q "disable-model-invocation" "$H"/skills/*/SKILL.md && grep -q "asks in words to close one; never on your own" "$H/skills/close/SKILL.md"'
+ok "the agent can run every skill but skip-checks, close included, when the user asks" '[ "$(grep -l "disable-model-invocation" "$H"/skills/*/SKILL.md)" = "$H/skills/skip-checks/SKILL.md" ] && grep -q "asks in words to close one; never on your own" "$H/skills/close/SKILL.md"'
 for p in "/trackside:start shop" "/trackside:start shop/nope" "/trackside:start ../shop/tickets" "/trackside:start .state/x" "hello /trackside:start shop/tickets" "/trackside:startshop/tickets" "/trackside:start shop/tickets/extra"; do
   out=$(hook bind "{\"session_id\":\"s4\",\"prompt\":\"$p\"}")
   ok "no binding for: $p" '[ -z "$out" ] && [ ! -f "$st/track-s4" ]'
@@ -1592,9 +1592,10 @@ ok "fresh and save tell a worktree chat that a chat in the main checkout can sav
 rm -rf "$V"
 
 echo "--- checks before review"
-G=$(mktemp -d "${TMPDIR:-/tmp}/trackside-gate.XXXXXX"); GK="$G/.trackside"; GS="$GK/.state"
+G=$(mktemp -d "${TMPDIR:-/tmp}/trackside-gate.XXXXXX"); G=$(cd "$G" && pwd -P); GK="$G/.trackside"; GS="$GK/.state"
 for r in api web docs; do mkdir -p "$G/$r"; q "$G/$r" init -b main; q "$G/$r" commit --allow-empty -m "start $r"; done
-printf 'one\n' > "$G/web/app.js"; q "$G/web" add app.js; q "$G/web" commit -m "app"
+printf 'one\n' > "$G/web/app.js"; mkdir -p "$G/web/node_modules/ods"; printf 'x\n' > "$G/web/node_modules/ods/Modal.js"
+printf 'node_modules\n' > "$G/web/.gitignore"; q "$G/web" add -A; q "$G/web" commit -m "app"
 mkdir -p "$GK/shop/web" "$GK/shop/other" "$GS"
 printf '# Feature: shop\n\n**Repos:** api, web, docs\n' > "$GK/shop/FEATURE.md"
 for t in web other; do printf '# State: shop/%s\n\n## Current\n- none\n' "$t" > "$GK/shop/$t/STATE.md"; done
@@ -1602,94 +1603,106 @@ cat > "$GK/shop/web/CONTEXT.md" <<'EOC'
 # Track: shop/web
 
 **Checks before review:**
-- web: `test -f "$(git rev-parse --git-dir)/pass"`
-- api: none
-- skill: fintech-ai:pre-pr
+- **web** (the shop's front end)
+- `api`: `npm test`
+- Skill: fintech-ai:pre-pr
 
 **Rules for this track:**
 - docs: not a repo to check
 EOC
 printf '# Track: shop/other\n' > "$GK/shop/other/CONTEXT.md"
+q "$GK" init -b main; q "$GK" add -A; q "$GK" commit -m keep
 printf 'shop/web\n' > "$GS/track-g1"; printf 'shop/other\n' > "$GS/track-g2"
 gate() { printf '%s' "$1" | CLAUDE_PROJECT_DIR="$G" "$H/hooks/gate.sh"; }
-ain() { jq -nc --arg s "$1" --arg p "$2" --arg c "$G" '{session_id: $s, hook_event_name: "PreToolUse", tool_name: "Agent", cwd: $c, tool_input: {prompt: $p, subagent_type: "general-purpose"}}'; }
-sin() { jq -nc --arg s "$1" --arg k "$2" --arg a "$3" --arg c "$G" '{session_id: $s, hook_event_name: "PreToolUse", tool_name: "Skill", cwd: $c, tool_input: {skill: $k, args: $a}}'; }
+ain() { jq -nc --arg s "$1" --arg p "$2" --arg c "$G" --arg t "${3:-general-purpose}" '{session_id: $s, hook_event_name: "PreToolUse", tool_name: "Agent", cwd: $c, tool_input: {prompt: $p, subagent_type: $t}}'; }
+sin() { jq -nc --arg s "$1" --arg k "$2" --arg a "$3" --arg c "${4:-$G}" '{session_id: $s, hook_event_name: "PostToolUse", tool_name: "Skill", cwd: $c, tool_input: {skill: $k, args: $a}}'; }
 dec() { jq -r '.hookSpecificOutput.permissionDecision // empty' <<<"$1"; }
 why() { jq -r '.hookSpecificOutput.permissionDecisionReason // empty' <<<"$1"; }
-runchk() { (cd "$G" && bash "$H/scripts/checks.sh" "$G" shop/web run "$1" 2>&1); }
-GP=$(cd "$G" && pwd -P); W=$(cd "$G/web" && pwd -P); WD=$(git -C "$W" rev-parse --git-dir); WD=$(cd "$W" && cd "$WD" && pwd -P)
+W="$G/web"; wh() { git -C "$1" rev-parse --short HEAD; }
+brief() { printf 'You are one of three independent reviewers of web#12 (T-1). Review the PR in the worktree %s, at head %s.' "$1" "$(wh "$1")"; }
 
 out=$(. "$H/scripts/common.sh"; review_checks "$GK/shop/web/CONTEXT.md")
-ok "the checks are read from the track's CONTEXT.md, up to the next label" '[ "$out" = "$(printf "repo\tweb\ttest -f \"\$(git rev-parse --git-dir)/pass\"\nrepo\tapi\t\nskill\tfintech-ai:pre-pr")" ]'
-brief="Review the pull request for T-1 in $G/web, at its head."
-out=$(gate "$(ain g9 "$brief")")
+ok "the checks are read with bold, notes, an old test command and a capital Skill, up to the next label" '[ "$out" = "$(printf "repo\tweb\nrepo\tapi\nskill\tfintech-ai:pre-pr")" ]'
+out=$(gate "$(ain g9 "$(brief "$W")")")
 ok "a chat on no track is never held" '[ -z "$out" ]'
-out=$(gate "$(ain g2 "$brief")")
+out=$(gate "$(ain g2 "$(brief "$W")")")
 ok "nor is one on a track that lists no checks" '[ -z "$out" ]'
-out=$(gate "$(ain g1 "Find every caller of applyDiscount in $G/web and list them.")")
-ok "a subagent that isn't reviewing code starts" '[ -z "$out" ]'
-out=$(gate "$(ain g1 "Review the diff of $G/docs for typos.")")
-ok "and so does a review of a repo the track doesn't list" '[ -z "$out" ]'
-out=$(gate "$(ain g1 "Review the diff in $G/docs, which explains the web and api changes.")")
-ok "a review of another repo's checkout starts, whatever listed repos it mentions" '[ -z "$out" ]'
-out=$(gate "$(ain g1 "Review web#12, the pull request for T-1.")")
-ok "a review that names a listed repo but no checkout is held, and asked for the path" '[ "$(dec "$out")" = deny ] && [[ "$(why "$out")" == *"names web but not the path"* ]]'
-out=$(gate "$(ain g1 "$brief")")
-ok "a review of a commit with nothing recorded is held, with the test command and the skill to run" '[ "$(dec "$out")" = deny ] && [[ "$(why "$out")" == *"tests haven'"'"'t passed on this commit"*"checks.sh\" \"$GP\" \"shop/web\" run \"$W\""*"fintech-ai:pre-pr hasn'"'"'t run on this branch"* ]]'
-out=$(gate "$(ain g1 "Review the PR: read $W/app.js:1 first.")")
-ok "a path with a line number names its checkout" '[ "$(dec "$out")" = deny ] && [[ "$(why "$out")" == *"- web, $W at"* ]]'
+out=$(gate "$(ain g1 "$(brief "$W")" Explore)")
+ok "nor an agent type other than general-purpose, such as Explore" '[ -z "$out" ]'
+out=$(gate "$(ain g1 "Find every caller of applyDiscount in $W, at $(wh "$W"), and list them.")")
+ok "nor a subagent whose brief doesn't say review or audit" '[ -z "$out" ]'
+out=$(gate "$(ain g1 "Review the PR in the worktree $W.")")
+ok "nor a review that names no commit, since the commit under review isn't known" '[ -z "$out" ]'
+out=$(gate "$(ain g1 "Review the PR in $W at head 1234abcd.")")
+ok "nor one naming a commit the checkout isn't at" '[ -z "$out" ]'
+out=$(gate "$(ain g1 "Review the docs diff in $G/docs at $(wh "$G/docs").")")
+ok "nor a review of a repo the track doesn't list" '[ -z "$out" ]'
+out=$(gate "$(ain g1 "$(brief "$W")")")
+ok "a review of a commit whose branch had no pre-pr run is held, naming the checkout, its commit and the step" '[ "$(dec "$out")" = deny ] && [[ "$(why "$out")" == *"- web at $(wh "$W") ($W):"*"fintech-ai:pre-pr hasn'"'"'t run on this branch. Run it first with \"$W\" in its arguments, or have this reviewer run it as the first pass."* ]]'
+ok "and says how to go on, and how the user can skip it" '[[ "$(why "$out")" == *"Then start the same review again. If the user wants it to start anyway, they can type /trackside:skip-checks."* ]]'
+out=$(gate "$(ain g1 "Audit the change in $W at $(wh "$W").")")
+ok "a brief worded as an audit is a review too" '[ "$(dec "$out")" = deny ]'
+out=$(gate "$(ain g1 "$(brief "$W") Notes are in $GK/shop/web/STATE.md and $G/docs.")")
+ok "naming trackside's folder or another checkout doesn't let it through" '[ "$(dec "$out")" = deny ]'
+out=$(gate "$(ain g1 "$(brief "$W") Compare with $G/api for parity.")")
+ok "a listed repo cited for comparison, at a commit the brief doesn't name, isn't held" '[[ "$(why "$out")" != *"- api at"* ]]'
 
-out=$(runchk "$W"); rc=$?
-ok "tests that fail record nothing" '[ "$rc" = 1 ] && [[ "$out" == *"failed (exit 1), so nothing was recorded"* ]] && [ ! -s "$GS/checks" ]'
-printf 'two\n' > "$W/app.js"; out=$(runchk "$W"); rc=$?
-ok "tests don't run on uncommitted changes" '[ "$rc" = 1 ] && [[ "$out" == *"uncommitted changes"* ]] && [ ! -s "$GS/checks" ]'
-out=$(gate "$(ain g1 "$brief")")
-ok "and a review of them is held: the reviewer reads the files on disk" '[[ "$(why "$out")" == *"uncommitted changes, and the reviewer reads the files on disk"* ]]'
-q "$W" checkout app.js
-touch "$WD/pass"; out=$(runchk "$W"); rc=$?
-ok "tests that pass are recorded for the commit" '[ "$rc" = 0 ] && [ "$(cut -f1,2 "$GS/checks")" = "$(git -C "$W" rev-parse HEAD)	tests" ]'
-cp "$GK/shop/web/CONTEXT.md" "$G/ctx"; sed -i.bak 's#^- web: .*#- web: `echo more >> app.js`#' "$GK/shop/web/CONTEXT.md"
-n=$(wc -l < "$GS/checks"); out=$(runchk "$W"); rc=$?
-ok "tests that change the checkout while they run record nothing" '[ "$rc" = 1 ] && [[ "$out" == *"changed while the tests ran"* ]] && [ "$(wc -l < "$GS/checks")" = "$n" ]'
-mv "$G/ctx" "$GK/shop/web/CONTEXT.md"; rm -f "$GK/shop/web/CONTEXT.md.bak"; q "$W" checkout app.js
-out=$(gate "$(ain g1 "$brief")")
-ok "then only the skill is missing" '[ "$(dec "$out")" = deny ] && [[ "$(why "$out")" != *"tests haven"* && "$(why "$out")" == *"pre-pr hasn"* ]]'
-out=$(gate "$(sin g1 fintech-ai:pre-pr "Check the change for T-1 on web before its PR.")")
-ok "a listed skill that names its repo but no checkout is asked for the path, before it runs" '[ "$(dec "$out")" = deny ] && [[ "$(why "$out")" == *"name the path of the web checkout"* ]]'
-out=$(gate "$(sin g1 fintech-ai:pre-pr "Check the docs change in $G/docs, which describes web.")")
-ok "one about a repo the track doesn't list runs, unrecorded" '[ -z "$out" ] && ! grep -q skill: "$GS/checks"'
+out=$(gate "$(sin g1 fintech-ai:pre-pr "Check the change for T-1, base main.")")
+ok "a listed skill whose arguments name no checkout, from a chat outside one, runs unrecorded" '[ -z "$out" ] && [ ! -s "$GS/checks" ]'
 out=$(gate "$(sin g1 other:tool "Check $W.")")
-ok "a skill the track doesn't list isn't recorded" '[ -z "$out" ] && ! grep -q skill: "$GS/checks"'
-out=$(gate "$(sin g1 fintech-ai:pre-pr "Check the change in $W before its PR.")")
-ok "a listed skill run on a checkout is recorded for its commit" '[ -z "$out" ] && grep -q "^$(git -C "$W" rev-parse HEAD)	skill:fintech-ai:pre-pr	main	" "$GS/checks"'
-out=$(gate "$(ain g1 "$brief")")
-ok "and the review starts" '[ -z "$out" ]'
+ok "a skill the track doesn't list isn't recorded" '[ -z "$out" ] && [ ! -s "$GS/checks" ]'
+printf 'two\n' > "$W/app.js"
+out=$(gate "$(sin g1 fintech-ai:pre-pr "Check $W before its PR.")")
+ok "a listed skill run on uncommitted changes isn't recorded, and the agent is told" '[ ! -s "$GS/checks" ] && [[ "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")" == *"web ($W) has uncommitted changes, so this fintech-ai:pre-pr run isn'"'"'t counted"* ]]'
+out=$(gate "$(ain g1 "$(brief "$W")")")
+ok "a review of uncommitted changes is held, naming the files" '[[ "$(why "$out")" == *"uncommitted changes, and the reviewer reads the files on disk: app.js. Commit them"* ]]'
+for i in 1 2 3 4 5 6; do touch "$W/new$i.md"; done
+out=$(gate "$(ain g1 "$(brief "$W")")")
+ok "and names five of them at most" '[[ "$(why "$out")" == *"new4.md, and more. Commit"* ]]'
+rm -f "$W"/new?.md; q "$W" checkout app.js
+out=$(gate "$(sin g1 fintech-ai:pre-pr "Check the change for T-1, base main." "$W")")
+ok "a listed skill whose arguments name no checkout is recorded for the one the chat works in" '[ -z "$out" ] && grep -q "^$(git -C "$W" rev-parse HEAD)	skill:fintech-ai:pre-pr	main	" "$GS/checks"'
+out=$(gate "$(ain g1 "$(brief "$W")")")
+ok "then the review starts" '[ -z "$out" ]'
 
 printf 'three\n' > "$W/app.js"; q "$W" commit -am "fix"
-out=$(gate "$(ain g1 "$brief")")
-ok "after a fix on the same branch, only its tests are needed again" '[ "$(dec "$out")" = deny ] && [[ "$(why "$out")" == *"tests haven"* && "$(why "$out")" != *"pre-pr hasn"* ]]'
-runchk "$W" >/dev/null
-out=$(gate "$(ain g1 "$brief")")
-ok "and with them the review starts" '[ -z "$out" ]'
-out=$(gate "$(ain g1 "Review the PR at $W, head $(git -C "$W" rev-parse --short HEAD~1).")")
-ok "a brief that names another commit than the checkout's is held" '[[ "$(why "$out")" == *"names a commit of web, but the checkout is at"* ]]'
-out=$(gate "$(ain g1 "Review the PR at $W: head $(git -C "$W" rev-parse --short HEAD), base main $(git -C "$W" rev-parse --short HEAD~2).")")
-ok "one that names its base as well as the checkout's commit isn't" '[ -z "$out" ]'
-
-q "$W" checkout -b feat-b; printf 'four\n' > "$W/app.js"; q "$W" commit -am "b"; runchk "$W" >/dev/null
-out=$(gate "$(ain g1 "$brief")")
+out=$(gate "$(ain g1 "$(brief "$W")")")
+ok "after a fix on the same branch it still starts: the skill is the first pass" '[ -z "$out" ]'
+q "$W" checkout -b feat-b; printf 'four\n' > "$W/app.js"; q "$W" commit -am "b"
+out=$(gate "$(ain g1 "$(brief "$W")")")
 ok "a branch made from one that had the skill needs its own run" '[[ "$(why "$out")" == *"pre-pr hasn"* ]]'
+out=$(gate "$(ain g1 "$(brief "$W") This is the first review pass, so run the \`fintech-ai:pre-pr\` skill (Skill tool) for it.")")
+ok "a review whose brief runs the skill is the first pass: it starts, and the run is recorded" '[ -z "$out" ] && grep -q "^$(git -C "$W" rev-parse HEAD)	skill:fintech-ai:pre-pr	feat-b	" "$GS/checks"'
+q "$W" checkout -b feat-c; printf 'five\n' > "$W/app.js"; q "$W" commit -am "c"
+out=$(gate "$(ain g1 "$(brief "$W") Independent review: do not use the pre-pr skill.")")
+ok "one that says not to use the skill is held" '[[ "$(why "$out")" == *"pre-pr hasn"* ]]'
 gate "$(sin g1 fintech-ai:pre-pr "Check $W.")" >/dev/null
-q "$W" worktree add --detach "$G/wt" HEAD
-out=$(gate "$(ain g1 "Review the pull request from the worktree $G/wt.")")
-ok "a detached worktree of a listed repo counts as that repo, at its commit" '[ -z "$out" ]'
-printf 'dirty\n' > "$W/app.js"
-out=$(gate "$(sin g1 fintech-ai:pre-pr "Check $W.")")
-ok "a skill run on uncommitted changes isn't recorded, and the agent is told" '[ "$(grep -c skill: "$GS/checks")" = 2 ] && [[ "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")" == *"uncommitted changes, so this run isn'"'"'t recorded"* ]]'
-q "$W" checkout app.js
-out=$(gate "$(ain g1 "Review the API diff in $G/api.")")
-ok "a listed repo with no test command waits only for the skill" '[[ "$(why "$out")" != *"tests haven"* && "$(why "$out")" == *"pre-pr hasn"* ]]'
-ok "the hook is registered for subagents and skills" '[ "$(jq -r "[.hooks.PreToolUse[] | select(.hooks[].command | endswith(\"gate.sh\")) | .matcher] | join(\",\")" "$H/hooks/hooks.json")" = "Agent|Task|Skill" ]'
+
+q "$W" checkout -b feat-d; printf 'six\n' > "$W/app.js"; q "$W" commit -am "d"
+q "$W" worktree add --detach "$G/wt one" HEAD; printf 'seven\n' > "$G/wt one/app.js"; q "$G/wt one" commit -am "in the worktree"
+ln -s "$W/node_modules" "$G/wt one/node_modules"
+out=$(gate "$(ain g1 "Review the PR in \`$G/wt one\` at head $(wh "$G/wt one"); ODS's focus code is in \`$G/wt one/node_modules/ods/Modal.js\`:12.")")
+ok "a worktree is its repo, a path with a space in backticks names it, and a symlinked reference isn't held" '[ "$(dec "$out")" = deny ] && [[ "$(why "$out")" == *"- web at $(wh "$G/wt one") ($G/wt one):"* && "$(why "$out")" != *"($W)"* ]]'
+out=$(gate "$(ain g1 "Review the PR in \`$G/wt one\`: head $(wh "$G/wt one"), base $(wh "$W") in $W.")")
+ok "a base commit named next to the head, in another checkout of the repo, isn't under review" '[[ "$(why "$out")" == *"($G/wt one)"* && "$(why "$out")" != *"($W)"* ]]'
+out=$(gate "$(ain g1 "Review the PR: read $W/app.js:1. It is at $(wh "$W").")")
+ok "a path with :line and a full stop names its checkout" '[ "$(dec "$out")" = deny ]'
+
+touch "$GS/skip-g1"
+out=$(gate "$(ain g1 "Review the PR in \`$G/wt one\` at head $(wh "$G/wt one").")")
+ok "after /trackside:skip-checks a held review starts" '[ -z "$out" ]'
+printf '%s' '{"session_id":"g1","prompt":"next"}' | CLAUDE_PROJECT_DIR="$G" "$H/hooks/bind.sh" >/dev/null 2>&1
+ok "and the user's next message ends it" '[ ! -f "$GS/skip-g1" ]'
+out=$(cd "$G" && bash "$H/scripts/skip-checks.sh" "$G" g1)
+ok "skip-checks.sh writes the skip for that chat" '[ -f "$GS/skip-g1" ] && [[ "$out" == *"begin without the track'"'"'s Checks before review"* ]]'
+rm -f "$GS/skip-g1"
+ok "only the user can run /trackside:skip-checks" 'grep -qx "disable-model-invocation: true" "$H/skills/skip-checks/SKILL.md"'
+FB="$G/fake-bin"; mkdir -p "$FB"; printf '#!/bin/sh\nexit 69\n' > "$FB/git"; chmod +x "$FB/git"
+out=$(printf '%s' "$(ain g1 "Review the PR in \`$G/wt one\` at head $(wh "$G/wt one").")" | PATH="$FB:$PATH" CLAUDE_PROJECT_DIR="$G" "$H/hooks/gate.sh"; echo "exit=$?")
+ok "when git fails, the review starts" '[ "$out" = "exit=0" ]'
+ok "the hook holds subagents before they start, and records skills after their call has run" '[ "$(jq -r "[.hooks.PreToolUse[], .hooks.PostToolUse[] | select(.hooks[].command | endswith(\"gate.sh\")) | .matcher] | join(\",\")" "$H/hooks/hooks.json")" = "Agent|Task,Skill" ]'
+out=$(gate "$(sin g1 fintech-ai:pre-pr "Check $W." | jq -c '.hook_event_name = "PreToolUse"')")
+ok "a skill call that hasn't run yet isn't recorded" '[ -z "$out" ] && [ "$(grep -c "^$(git -C "$W" rev-parse HEAD)	skill:" "$GS/checks")" = 0 ]'
 rm -rf "${G:?}"
 
 echo "--- each rule has one home"

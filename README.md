@@ -43,7 +43,7 @@ To use it in one project only, add this to that project's `.claude/settings.json
 - **Checks the state against reality.** Each save stamps the repos, so the next chat sees new commits, branch changes and uncommitted files before it trusts the state. [Details](docs/how-it-works.md#reloading)
 - **Keeps your docs the source of truth.** The agent reads the exact text of your RFC or spec with `/trackside:lookup` instead of trusting a summary, and is told which sections changed. [Details](docs/how-it-works.md#source-docs-and-decisions)
 - **Looks after long chats.** It offers to clear a chat near its limit and continue the track, and a background judge checks long chats against the track. [Details](docs/how-it-works.md#long-chats)
-- **Holds reviews until the code is ready for them.** A track can list the tests and skills a commit passes before review; a reviewer subagent briefed on a commit that hasn't passed them doesn't start, and the agent is told what to run. [Details](docs/how-it-works.md#checks-and-reviews)
+- **Holds reviews until the code is ready for them.** A track can list repos and a first-pass skill; a reviewer subagent briefed on a commit with uncommitted changes, or before that skill ran on its branch, doesn't start, and the agent is told what to do. It holds only when it's sure which commit is under review. [Details](docs/how-it-works.md#checks-before-review)
 - **Stays tidy.** Quick checks after each save and a periodic deep review catch gaps a new chat would hit. [Details](docs/how-it-works.md#checks-and-reviews)
 
 You stay in control. trackside never starts work on its own, and every ticket and every code commit waits for your approval. The hooks make no network calls of their own; the one model call is the judge, which runs Haiku through your own `claude` command.
@@ -67,6 +67,7 @@ You only need `/trackside:start`, or just say what you want to work on. The agen
 | `/trackside:rename <feature>[/<track>] <new name>` | Renames a track or feature, keeping its chats bound |
 | `/trackside:close <feature>[/<track>]` | Hands off what's open, then archives the track or feature |
 | `/trackside:digest <feature>` | Builds a 1–2 page digest of the feature's source docs |
+| `/trackside:skip-checks` | Lets the reviews started in reply to this message begin even though the track's checks before review aren't met. Only you can run it |
 
 ## Files
 
@@ -136,7 +137,7 @@ Session handoff tools write a summary when you ask for one, for one session or o
 
 ## Status
 
-Version 0.28.0, early ([changelog](CHANGELOG.md)). Until 0.15.0 the plugin was called keep; two other Claude Code plugins use that name, and Claude Code runs the hooks of only one enabled plugin per name.
+Version 0.29.0, early ([changelog](CHANGELOG.md)). Until 0.15.0 the plugin was called keep; two other Claude Code plugins use that name, and Claude Code runs the hooks of only one enabled plugin per name.
 
 - **Hooks and scripts:** tested with simulated hook inputs (`bash tests/hooks.test.sh`) on macOS's bash 3.2.
 - **Agent behavior:** 30 behaviors are checked in real headless sessions with `claude plugin eval` (`bash tests/evals.sh`, cases in `plugins/trackside/evals/`).

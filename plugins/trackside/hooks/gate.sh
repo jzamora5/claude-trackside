@@ -1,91 +1,75 @@
 #!/usr/bin/env bash
-# PreToolUse (Agent|Task|Skill): on a track whose CONTEXT.md lists "Checks before review", a subagent briefed to review
-# code in one of the listed repos starts only once the checkout it names has no uncommitted changes and the listed
-# checks passed on its commit, so hours of reviews never run on code that wasn't ready for them. A listed skill is
-# recorded on the commit of the checkout its arguments name. The record is .state/checks (scripts/common.sh).
+# PreToolUse (Agent|Task) and PostToolUse (Skill): on a track whose CONTEXT.md lists "Checks before review", a reviewer subagent starts
+# only once the commit it reviews is ready: nothing uncommitted in its checkout, and each listed skill run on its
+# branch. It holds only when it's sure which commit is under review; when it isn't, it says nothing. A listed skill is
+# recorded once its Skill call has run, so a call that's refused or names no real skill doesn't count (.state/checks).
 input=$(cat)
 . "$(dirname "$0")/lib.sh"
 [ -n "$binding" ] || exit 0
 cfg=$(review_checks "$keep/$binding/CONTEXT.md")
-[ -n "$cfg" ] || exit 0
 names=$(awk -F'\t' '$1 == "repo" { print $2 }' <<<"$cfg")
+skills=$(awk -F'\t' '$1 == "skill" { print $2 }' <<<"$cfg")
 [ -n "$names" ] || exit 0
 
-deny() { jq -n --arg r "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'; exit 0; }
-# mentioned <text>: the listed repos the text names as a word, comma-separated.
-mentioned() { while IFS= read -r n; do printf '%s\n' "$1" | grep -qiwF -- "$n" && printf '%s\n' "$n"; done <<<"$names" | paste -sd, - | sed 's/,/, /g'; }
+# record <checkouts> <skill>: records the skill on each committed checkout, and prints a note for the others.
+record() {
+  local top name
+  while IFS=$'\t' read -r top name _; do
+    [ -n "$top" ] || continue
+    if [ -n "$(repo_status "$top")" ]; then
+      printf ' %s (%s) has uncommitted changes, so this %s run isn'"'"'t counted for its commit.' "$name" "$top" "$2"
+    else
+      ledger_add "$keep" "$top" "skill:$2"
+    fi
+  done <<<"$1"
+}
 
-if [ "$tool" = Skill ]; then
+if [ "$tool" = Skill ] && [ "$event" = PostToolUse ]; then
   s=$(field .tool_input.skill); want=""
   while IFS= read -r k; do
     [ -n "$k" ] && { [ "$s" = "$k" ] || [ "${s##*:}" = "$k" ]; } && want=$k
-  done < <(awk -F'\t' '$1 == "skill" { print $2 }' <<<"$cfg")
+  done <<<"$skills"
   [ -n "$want" ] || exit 0
-  args=$(field .tool_input.args)
-  all=$(checkouts_in "$args"); cos=$(of_repos "$names" <<<"$all")
-  if [ -z "$cos" ]; then
-    # Arguments that name another repo's checkout are about that repo, whatever names they mention.
-    [ -z "$all" ] || exit 0
-    m=$(mentioned "$args")
-    [ -z "$m" ] || deny "trackside: name the path of the $m checkout this $want run checks in its arguments, so the run is recorded for that commit and the review that follows can start."
-    exit 0
-  fi
-  note=""
-  while IFS=$'\t' read -r top name; do
-    if [ -n "$(repo_status "$top")" ]; then
-      note="$note $name ($top) has uncommitted changes, so this run isn't recorded for its commit; a review of $name waits for a $want run on a committed checkout."
-    else
-      ledger_add "$keep" "$top" "skill:$want"
-    fi
-  done <<<"$cos"
-  [ -z "$note" ] || jq -n --arg c "trackside:$note" '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $c}}'
+  # The checkout its arguments name, or else the one the chat works in.
+  cos=$(checkouts_in "$(field .tool_input.args)" "$names")
+  [ -n "$cos" ] || cos=$(checkout_of "${cwd:-$proj}" | names="$names" awk -F'\t' 'BEGIN { n = split(ENVIRON["names"], a, "\n"); for (i = 1; i <= n; i++) want[a[i]] } $2 in want')
+  note=$(record "$cos" "$want")
+  [ -z "$note" ] || jq -n --arg c "trackside:$note" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $c}}'
   exit 0
 fi
 
 case "$tool" in Agent|Task) ;; *) exit 0 ;; esac
+# Other agent types, such as Explore, Plan or a plugin's own agents, don't review a finished commit.
+case "$agent" in ""|general-purpose) ;; *) exit 0 ;; esac
 brief=$(field .tool_input.prompt)
-# A brief is a code review when it says review and names a pull request, a diff, a branch, a commit or a head.
 lc=$(printf '%s' "$brief" | tr '[:upper:]' '[:lower:]')
-re_review='(^|[^a-z])review'
-re_code='pull request|(^|[^a-z])(pr|diff|branch|commit|head)([^a-z]|$)|#[0-9]'
-[[ "$lc" =~ $re_review ]] && [[ "$lc" =~ $re_code ]] || exit 0
-all=$(checkouts_in "$brief"); cos=$(of_repos "$names" <<<"$all")
-if [ -z "$cos" ]; then
-  [ -z "$all" ] || exit 0
-  m=$(mentioned "$brief")
-  [ -z "$m" ] || deny "trackside: this review names $m but not the path of the checkout the reviewer reads. Name it in the brief, so trackside can check the commit it reviews."
-  exit 0
-fi
+re_review='(^|[^a-z])(review|audit)'
+[[ "$lc" =~ $re_review ]] || exit 0
+targets=$(review_targets "$brief" "$names")
+[ -n "$targets" ] || exit 0
+[ ! -f "$st/skip-$sid" ] || exit 0
 
-scripts="$(cd "$(dirname "$0")/../scripts" && pwd)"
-# 7 to 40 hex digits: git's shortest default abbreviation of a commit, up to its full id.
-named=$(printf '%s\n' "$brief" | grep -oiwE '[0-9a-f]{7,40}' | tr '[:upper:]' '[:lower:]' | awk '!seen[$0]++')
-todo=""
-while IFS=$'\t' read -r top name; do
-  head=$(git -C "$top" rev-parse HEAD 2>/dev/null) || continue
+todo="" first=""
+while IFS= read -r k; do [ -n "$k" ] && runs_skill "$brief" "$k" && first="$first$k"$'\n'; done <<<"$skills"
+while IFS=$'\t' read -r top name head; do
   items=""
-  [ -z "$(repo_status "$top")" ] || items="$items
-  - It has uncommitted changes, and the reviewer reads the files on disk: commit them first."
-  # The brief may also name other commits, such as the base, so it only has to name this one among them.
-  seen="" match=""
-  while IFS= read -r h; do
-    [ -n "$h" ] || continue
-    full=$(git -C "$top" rev-parse -q --verify "$h^{commit}" 2>/dev/null) || continue
-    seen=1; [ "$full" != "$head" ] || match=1
-  done <<<"$named"
-  [ -z "$seen" ] || [ -n "$match" ] || items="$items
-  - The brief names a commit of $name, but the checkout is at ${head:0:7}: brief the commit the checkout has, or check that one out."
-  cmd=$(awk -F'\t' -v n="$name" '$1 == "repo" && $2 == n { print $3; exit }' <<<"$cfg")
-  [ -z "$cmd" ] || check_passed "$keep" "$top" tests || items="$items
-  - Its tests haven't passed on this commit. Run them with: bash \"$scripts/checks.sh\" \"$proj\" \"$binding\" run \"$top\" (it runs \`$cmd\`; it can take a while, so it can run in the background)."
+  dirty=$(repo_status "$top")
+  [ -z "$dirty" ] || items="$items
+  - It has uncommitted changes, and the reviewer reads the files on disk: $(printf '%s\n' "$dirty" | head -n 5 | cut -c4- | paste -sd, - | sed 's/,/, /g')$([ "$(printf '%s\n' "$dirty" | wc -l)" -le 5 ] || printf ', and more'). Commit them, or remove the ones that aren't part of the change."
   while IFS= read -r k; do
     [ -n "$k" ] || continue
-    check_passed "$keep" "$top" "skill:$k" || items="$items
-  - $k hasn't run on this branch yet. Run it first, with \"$top\" in its arguments, and fix what it finds."
-  done < <(awk -F'\t' '$1 == "skill" { print $2 }' <<<"$cfg")
+    printf '%s' "$first" | grep -qxF -- "$k" && continue
+    skill_ran "$keep" "$top" "$k" || items="$items
+  - $k hasn't run on this branch. Run it first with \"$top\" in its arguments, or have this reviewer run it as the first pass."
+  done <<<"$skills"
   [ -z "$items" ] || todo="$todo
-- $name, $top at ${head:0:7}:$items"
-done <<<"$cos"
-[ -z "$todo" ] && exit 0
-deny "trackside: this review can't start yet. The track's Checks before review (in $(rel "$keep/$binding")/CONTEXT.md) aren't met for the code it reviews:$todo
-Start the review once they are. Tests count on the commit they ran on, and the skills on any earlier commit of the same branch, so a fix after this needs only its tests again."
+- $name at ${head:0:7} ($top):$items"
+done <<<"$targets"
+if [ -z "$todo" ]; then
+  # This review is the first pass for the skills its brief runs.
+  while IFS= read -r k; do [ -n "$k" ] && record "$targets" "$k" >/dev/null; done <<<"$first"
+  exit 0
+fi
+jq -n --arg r "trackside: this review can't start yet. The track's Checks before review ($(rel "$keep/$binding")/CONTEXT.md) aren't met for the commit it reviews:$todo
+Then start the same review again. If the user wants it to start anyway, they can type /trackside:skip-checks." \
+  '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'

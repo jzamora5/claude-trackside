@@ -147,22 +147,24 @@ The check is a few text scans of small files, skipped when nothing changed that 
 - **What happens next:** lossless edits inside `.trackside/` are applied without asking. The agent brings the rest to you in the chat at a natural pause, never as a pointer to a file. That includes anything touching memory notes or a repo's `CLAUDE.md`. It first confirms what it can from the files, git or GitHub. Then it lists the changes in plain words, to approve all at once or skip by number, and asks a real choice, such as moving notes to another track, as its own question with its recommendation. What you postpone stays in the track's `review-<date>.md`, with an Inbox line pointing to it, marked `until` the date you name.
 - **Retries:** a review counts as done only once that file is written, so a result lost to `/clear` is retried an hour later.
 
-**Checks before review.** A track can make code reviews wait until the code they read is ready for them, so hours of reviewer subagents never run on code that a test run or a first pass would have sent back. List the checks in the track's `CONTEXT.md`:
+**The index.** `.trackside/INDEX.md` is regenerated at every chat start, every save and every bind by the start skill, so a new track is listed right away. It lists each track, its current work (or its goal when nothing is in flight), its last update and the command to start it.
+
+## Checks before review
+
+A track can make reviewer subagents wait until the commit they review is ready, so hours of reviews never run on uncommitted code or before the first-pass check. List the repos and the skills in the track's `CONTEXT.md`:
 
 ```markdown
 **Checks before review:**
-- web: `npm test -- --maxWorkers=2`
-- api: none
+- organizer-next
+- fe-member-registry
 - skill: fintech-ai:pre-pr
 ```
 
-Each repo line names a repo by the folder of its main checkout (its worktrees count as the same repo) and the command that runs its tests, or `none`. Each skill line names a skill that runs first, such as a pre-PR check.
-- **Which subagents wait:** one whose brief says review and names a pull request, a diff, a branch, a commit or a head, and names a path in a checkout of a listed repo. A review that names a listed repo but no path in its checkout is asked for one, since trackside checks the commit that checkout is at. Other subagents, and reviews of repos the track doesn't list, start as before.
-- **What they wait for:** the checkout has no uncommitted changes, since the reviewer reads the files on disk; the commit is the one the brief names, if it names one; its tests passed on that commit; and each listed skill ran on that commit or an earlier commit of the same branch. A fix commit after a review round needs only its tests again: the skill is the first pass, and the passes after it are reviews. A branch made from another one's commits needs its own run.
-- **How checks are recorded:** tests through `scripts/checks.sh <project> <feature>/<track> run <checkout>`, which runs the listed command and records a pass only when it passes and the checkout didn't change while it ran; a listed skill when it starts with a checkout's path in its arguments and nothing uncommitted. The record is `.trackside/.state/checks`, one line per check: commit, check, branch, time, checkout.
-- **When one is missing:** the subagent doesn't start, and the agent is told what's missing for each checkout, with the exact command to run. It runs only in chats bound to the track. It records that the checks happened on the commit, not how well; the reviews are still what judges the code.
-
-**The index.** `.trackside/INDEX.md` is regenerated at every chat start, every save and every bind by the start skill, so a new track is listed right away. It lists each track, its current work (or its goal when nothing is in flight), its last update and the command to start it.
+A repo is named by the folder of its main checkout, and its worktrees count as the same repo. Each entry is its first word, so bold, backticks and a note after it are fine.
+- **Which subagents wait:** a `general-purpose` subagent whose brief says review or audit, names an absolute path in a checkout of a listed repo, and names the commit that checkout is at. When a brief names two such checkouts of one repo, and one's commit is an earlier commit of the other's, the earlier one is the base, not under review. A brief that names no commit, or a commit no checkout is at, starts as before: trackside holds a review only when it's sure which commit it reads. Other agent types and other subagents always start, and so does everything when git fails.
+- **What they wait for:** the checkout has no uncommitted changes, tracked or untracked, since the reviewer reads the files on disk; and each listed skill has run on that commit or on an earlier commit of the same branch. A fix after a review round doesn't need the skill again; a branch made from another one's commits does. Tests aren't part of it: a repo's own push hook and CI run them before code ships.
+- **How a skill run counts:** once a Skill call to it has run, on the checkout its arguments name, or else the one the chat works in, if that checkout has nothing uncommitted. A call that was refused, or named no real skill, doesn't count. A review brief that tells the reviewer to run the skill also counts when that review starts, since the reviewer is the first pass; one that only mentions the skill, or says not to use it, doesn't. Neither does a skill the user types as a command. The record is `.trackside/.state/checks`, one line per run: commit, skill, branch, time, checkout.
+- **When something is missing:** the subagent doesn't start, and the agent is told what's missing for each commit and what to do. If the user wants the review to start anyway, they type `/trackside:skip-checks`, which only they can run: the reviews started in reply to that message begin, and the checks apply again from their next message.
 
 ## Tracks whose items start clean
 

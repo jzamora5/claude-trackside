@@ -934,22 +934,21 @@ lines_within() { LC_ALL=C awk -v b="$1" '{ n += length($0) + 1; if (n > b) exit;
 bytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
 
 # Checks before review. A track's CONTEXT.md can list, under "**Checks before review:**", the repos whose code reviews
-# wait for checks, with each repo's test command, and the skills that must run first:
-#   - web: `npm test`
+# wait for them and the skills that must have run on a branch first, such as a pre-PR check:
+#   - organizer-next
 #   - skill: fintech-ai:pre-pr
-# review_checks <CONTEXT.md>: one line per entry, "repo<TAB><name><TAB><test command>" or "skill<TAB><name>". A repo
-# with no command, or "none", has no tests to wait for.
+# review_checks <CONTEXT.md>: "repo<TAB><name>" or "skill<TAB><name>", one per entry. An entry is its first word, so bold,
+# backticks and a note after it, the ways such lists get written, don't change what it names.
 review_checks() {
   awk '
-    /^[[:space:]]*(\*\*)?[Cc]hecks before review/ { on = 1; next }
+    /^[[:space:]]*(#+[[:space:]]+)?(\*\*)?[Cc]hecks before review/ { on = 1; next }
     on && /^[[:space:]]*[-*][[:space:]]/ {
-      l = $0; sub(/^[[:space:]]*[-*][[:space:]]+/, "", l); gsub(/`/, "", l)
-      i = index(l, ":"); if (!i) next
-      k = substr(l, 1, i - 1); v = substr(l, i + 1)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", k); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-      if (tolower(v) == "none" || v == "-") v = ""
-      if (k == "skill") { split(v, w, /[[:space:]]+/); if (w[1] != "") print "skill\t" w[1] }
-      else if (k != "") print "repo\t" k "\t" v
+      l = $0; sub(/^[[:space:]]*[-*][[:space:]]+/, "", l); gsub(/[`*]/, "", l)
+      k = l; v = ""
+      i = index(l, ":"); if (i) { k = substr(l, 1, i - 1); v = substr(l, i + 1) }
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", k); gsub(/^[[:space:]]+/, "", v)
+      if (tolower(k) == "skill") { split(v, w, /[[:space:]]+/); if (w[1] != "") print "skill\t" w[1] }
+      else { split(k, w, /[[:space:]]+/); if (w[1] != "") print "repo\t" w[1] }
       next
     }
     on && NF { on = 0 }' "$1" 2>/dev/null
@@ -967,15 +966,43 @@ checkout_of() {
   printf '%s\t%s\n' "$(canon "$top")" "${common##*/}"
 }
 
-# checkouts_in <text>: the checkouts the text names a path in, once each, as checkout_of prints them. A path is taken
-# without a trailing :line, and one that doesn't exist is skipped.
+# checkouts_in <text> <repo names, one per line>: the checkouts of those repos the text names a path in, once each. A
+# path is absolute, bare or in quotes or backticks (where it may hold spaces), taken without a trailing :line, #anchor
+# or punctuation. Only the first 50 paths are looked at: each costs a git call or two, about 40 ms (measured 2026-12-23),
+# and the hook has 10 s.
 checkouts_in() {
   local p
-  printf '%s\n' "$1" | grep -oE '/[^][[:space:]"'"'"'`<>(){}|,;*]+' | sed -E 's/(:[0-9]+)+$//; s/[.:]+$//' | awk '!seen[$0]++' \
-    | while IFS= read -r p; do [ -e "$p" ] && checkout_of "$p"; done | awk -F'\t' '!seen[$1]++'
+  { printf '%s\n' "$1" | grep -oE '`/[^`]+`|"/[^"]+"' | sed -E 's/^[`"]//; s/[`"]$//'
+    printf '%s\n' "$1" | grep -oE '/[^][[:space:]"'"'"'`<>(){}|,;*]+'; } \
+    | sed -E 's/#.*$//; s/[.:!?]+$//; s/(:[0-9]+)+$//; s/[.:!?]+$//' | awk 'NF && !seen[$0]++' | head -n 50 \
+    | while IFS= read -r p; do [ -e "$p" ] && checkout_of "$p"; done \
+    | names="$2" awk -F'\t' 'BEGIN { n = split(ENVIRON["names"], a, "\n"); for (i = 1; i <= n; i++) want[a[i]] } ($2 in want) && !seen[$1]++'
 }
-# of_repos <repo names, one per line>: the checkouts on stdin that belong to those repos.
-of_repos() { names="$1" awk -F'\t' 'BEGIN { n = split(ENVIRON["names"], a, "\n"); for (i = 1; i <= n; i++) want[a[i]] } $2 in want'; }
+
+# review_targets <text> <repo names>: the commits under review, "<top level><TAB><repo><TAB><commit>": each checkout of
+# a listed repo the text names a path in, when the text also names that checkout's commit. A checkout whose commit is
+# an earlier commit of another one named in the same repo is the base, so it isn't under review.
+review_targets() {
+  local ids rows="" top name head id t n h base
+  ids=$(printf '%s\n' "$1" | grep -oiwE '[0-9a-f]{7,40}' | tr '[:upper:]' '[:lower:]' | awk '!seen[$0]++')
+  [ -n "$ids" ] || return 0
+  while IFS=$'\t' read -r top name; do
+    [ -n "$top" ] || continue
+    head=$(git -C "$top" rev-parse HEAD 2>/dev/null) || continue
+    while IFS= read -r id; do
+      [ "${head#"$id"}" = "$head" ] || { rows="$rows$top	$name	$head"$'\n'; break; }
+    done <<<"$ids"
+  done <<<"$(checkouts_in "$1" "$2")"
+  while IFS=$'\t' read -r top name head; do
+    [ -n "$top" ] || continue
+    base=""
+    while IFS=$'\t' read -r t n h; do
+      [ -n "$t" ] && [ "$n" = "$name" ] && [ "$h" != "$head" ] \
+        && git -C "$top" merge-base --is-ancestor "$head" "$h" 2>/dev/null && { base=1; break; }
+    done <<<"$rows"
+    [ -n "$base" ] || printf '%s\t%s\t%s\n' "$top" "$name" "$head"
+  done <<<"$rows"
+}
 
 # branch_at <checkout>: its branch, or for a detached checkout the first branch at its commit.
 branch_at() {
@@ -983,7 +1010,8 @@ branch_at() {
     || git -C "$1" for-each-ref --points-at HEAD --format='%(refname:short)' refs/heads 2>/dev/null | head -n 1
 }
 
-# The checks that passed, one line each: commit, check ("tests" or "skill:<name>"), branch, time, checkout.
+# The skills that ran, one line each: commit, "skill:<name>", branch, time, checkout. Recorded when a run starts:
+# when its Skill call has run, or when a review brief that runs it starts.
 ledger() { printf '%s/.state/checks' "$1"; }
 ledger_add() {
   local sha br
@@ -992,19 +1020,31 @@ ledger_add() {
   printf '%s\t%s\t%s\t%s\t%s\n' "$sha" "$3" "${br:--}" "$(date +%s)" "$2" >> "$(ledger "$1")"
 }
 
-# check_passed <keep> <checkout> <check>: tests count only on the commit they ran on. A skill also counts on an earlier
-# commit of the same branch: it's the first pass, and the passes after it are reviews. The branch has to match, since a
-# merged branch's commits are also earlier commits of every branch made from it later.
-check_passed() {
+# skill_ran <keep> <checkout> <skill>: the skill ran on the checkout's commit, or on an earlier commit of the same
+# branch: it's the first pass, and the passes after it are reviews. The branch has to match, since a merged branch's
+# commits are also earlier commits of every branch made from it later.
+skill_ran() {
   local head br sha c b
   head=$(git -C "$2" rev-parse HEAD 2>/dev/null) || return 1
   [ -f "$(ledger "$1")" ] || return 1
   br=$(branch_at "$2")
   while IFS=$'\t' read -r sha c b _; do
-    [ "$c" = "$3" ] || continue
+    [ "$c" = "skill:$3" ] || continue
     [ "$sha" = "$head" ] && return 0
-    [ "${3%%:*}" = skill ] && [ -n "$br" ] && [ "$b" = "$br" ] \
-      && git -C "$2" merge-base --is-ancestor "$sha" "$head" 2>/dev/null && return 0
+    [ -n "$br" ] && [ "$b" = "$br" ] && git -C "$2" merge-base --is-ancestor "$sha" "$head" 2>/dev/null && return 0
   done < "$(ledger "$1")"
   return 1
+}
+
+# runs_skill <text> <skill>: a sentence of the text tells the reader to run the skill: it names the skill, by its full
+# name or as "<name> skill", with run, invoke, use or start, and has no negation. Most briefs that name pre-pr say not
+# to use it, so naming it isn't enough.
+runs_skill() {
+  local s short
+  s=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]'); short="${s##*:}"
+  printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '`*' | tr '\n' ' ' | sed 's/[.;!?] /\
+/g' | awk -v s="$s" -v sk="$short skill" '
+    (index($0, s) || index($0, sk)) && /(^|[^a-z])(run|invok|using|start|use([^a-z]|$))/ \
+      && !/(^|[^a-z])(not|never|without|no)([^a-z]|$)|n('"'"'|’)t([^a-z]|$)/ { found = 1 }
+    END { exit !found }'
 }

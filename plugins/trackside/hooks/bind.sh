@@ -27,6 +27,9 @@ if [ -f "$st/rename-$sid" ] && [ -f "$st/rename-shown-$sid" ]; then
   esac
   rm -f "${st:?}/rename-${sid:?}" "${st:?}/rename-shown-${sid:?}"
 fi
+# /trackside:skip-checks lets the reviews started in reply to the user's message begin despite a hold, so the next
+# message ends it. Its script runs after this hook, so the message that asks for it isn't affected.
+rm -f "${st:?}/skip-${sid:?}"
 command_prompt=""
 [[ "$prompt" != /trackside:* ]] || command_prompt=1
 if [[ "$prompt" =~ ^/trackside:start[[:space:]]+([^[:space:]]+)([[:space:]]|$) ]] && [ "${BASH_REMATCH[1]}" != off ]; then
