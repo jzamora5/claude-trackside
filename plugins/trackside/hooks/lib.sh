@@ -24,8 +24,15 @@ if [ ! -d "$st" ]; then
 fi
 
 [[ "${sid:-}" =~ ^[A-Za-z0-9._-]+$ ]] || exit 0
-# The Claude Code process of this session: hooks were seen (Claude Code 2.1, 2026-11) to run as its direct children.
+# The Claude Code process of this session: hooks were seen (Claude Code 2.1, 2026-11) to run as its direct children;
+# hooks.json starts each with exec, so no shell stays in between. In Git Bash the parent of a hook is always 1, but Claude
+# Code was seen (2.1.358, 2026-12, on Windows) to give hooks its Windows process id in CLAUDE_PID. Without that, it's
+# empty, and a chat is recognized only by its session and title.
 claude_pid=$PPID
+if [ -n "$on_windows" ]; then
+  claude_pid="${CLAUDE_PID:-}"
+  [[ "$claude_pid" =~ ^[0-9]+$ ]] || claude_pid=""
+fi
 # The chat's track, or nothing when it isn't on one; unbound is 1 when the user unbound it.
 binding=$(binding_of "$keep" "$sid")
 unbound=""

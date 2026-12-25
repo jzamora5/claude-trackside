@@ -7,13 +7,27 @@ ts_scripts=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # the repo's index lock to refresh it, and a git add or commit the user or the agent runs at that moment fails.
 export GIT_OPTIONAL_LOCKS=0
 
+# On Windows the scripts run in Git Bash, which names its system msys or cygwin, depending on its version. Everything
+# that's only for Windows is behind $on_windows, so other systems run none of it.
+case "${OSTYPE:-}" in msys*|cygwin*) on_windows=1 ;; *) on_windows="" ;; esac
+
+# jq for Windows ends its lines with \r\n unless told -b, and Git Bash rewrites arguments that look like Unix paths for
+# the Windows programs it starts, which would change the text jq is given. With the rewriting off, jq can't open a file
+# named by a Unix path, so the scripts give it files on stdin. Without jq there's no wrapper, so "command -v jq" still
+# tells whether it's installed.
+if [ -n "$on_windows" ] && command -v jq >/dev/null 2>&1; then
+  jq() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' command jq -b "$@"; }
+fi
+
 keep_dir() { printf '%s/.trackside' "$1"; }
 
 # canon <path>: the path with the symlinks in its folders resolved and no trailing slash, so two spellings of one file
-# compare equal. The folders that don't exist yet, as for a file about to be written, are kept as they are.
+# compare equal. The folders that don't exist yet, as for a file about to be written, are kept as they are. On Windows,
+# Claude Code gives C:\dir\file and git C:/dir/file, and both come out as Git Bash's /c/dir/file.
 canon() {
   local p="$1" rest="" d orig
   [ -n "$p" ] || return 0
+  [ -z "$on_windows" ] || p="${p//\\//}"
   while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
   orig=$p
   while [ -n "$p" ] && [ ! -d "$p" ]; do
@@ -50,7 +64,8 @@ rel() { if [ "$root" = "${proj:-$root}" ]; then printf '%s' "${1#"$root"/}"; els
 # replace_with <temp file> <file>: moves a finished temp file over a file the user keeps, with the file's permissions:
 # mktemp makes its files readable by their owner only.
 replace_with() {
-  [ ! -f "$2" ] || chmod "$(stat -f '%Lp' "$2" 2>/dev/null || stat -c '%a' "$2")" "$1" 2>/dev/null
+  # GNU's form first: macOS's stat refuses it and prints nothing, while GNU's stat takes -f for something else and prints.
+  [ ! -f "$2" ] || chmod "$(stat -c '%a' "$2" 2>/dev/null || stat -f '%Lp' "$2")" "$1" 2>/dev/null
   mv "$1" "$2"
 }
 
@@ -196,13 +211,51 @@ title_map() {
 }
 
 # A /clear starts a new session with no link to the one it ends, except that in the terminal both run in the same Claude
-# Code process, whose id a hook sees as $PPID. end.sh leaves cleared-<process id> with the binding. cleared_note <keep>
+# Code process ($claude_pid, hooks/lib.sh). end.sh leaves cleared-<process id> with the binding. cleared_note <keep>
 # <process id> prints it while it's under a minute old: the next session starts within seconds, and the note of an
 # earlier clear in the same process must not apply.
 cleared_note() {
   local f="$1/.state/cleared-$2"
   [ -n "$2" ] && [ -n "$(find "$f" -mmin -1 2>/dev/null)" ] && cat "$f"
   return 0
+}
+
+# proc_started <process id>: when the process started, or nothing when it isn't running. Git Bash's ps knows neither
+# start times nor Windows process ids, so on Windows this asks PowerShell, which takes 0.3 s (measured 2026-12-24).
+proc_started() {
+  if [ -n "$on_windows" ]; then
+    powershell.exe -NoProfile -NonInteractive -Command \
+      "\$p = Get-Process -Id $1 -ErrorAction SilentlyContinue; if (\$p) { \$p.StartTime.ToFileTimeUtc() }" 2>/dev/null </dev/null | tr -d '\r'
+  else
+    ps -o lstart= -p "$1" 2>/dev/null
+  fi
+}
+
+# proc_inside <process id> <other id>: true when the other process is one of its ancestors. A process tree is a few
+# levels deep, so the walk stops early. On Windows a program started through one that replaces itself, such as timeout,
+# has a parent that's gone (seen 2026-12), but Git Bash's own process table still has the link, so each step takes that
+# one first. It adds a level or two for each program started, hence the longer walk; it takes 0.7 s.
+proc_inside() {
+  local p="$1" i links
+  if [ -n "$on_windows" ]; then
+    # Rows are PID PPID PGID WINPID and more, after a letter for some states.
+    links=$(ps -ae 2>/dev/null | awk 'NR > 1 { o = ($1 ~ /^[0-9]+$/) ? 0 : 1; win[$(1 + o)] = $(4 + o); up[$(1 + o)] = $(2 + o) }
+      END { for (p in win) if (up[p] > 1 && (up[p] in win)) printf "%d=%d;", win[p], win[up[p]] }')
+    powershell.exe -NoProfile -NonInteractive -Command "\$up = @{$links}; \$i = $1
+      foreach (\$n in 1..20) {
+        if (\$up.ContainsKey(\$i)) { \$i = \$up[\$i] }
+        else { \$q = Get-CimInstance Win32_Process -Filter \"ProcessId=\$i\"; if (!\$q) { break }; \$i = [int]\$q.ParentProcessId }
+        \$i
+        if (\$i -eq $2) { break }
+      }" 2>/dev/null </dev/null | tr -d '\r' | grep -x "$2" >/dev/null
+    return
+  fi
+  for i in 1 2 3 4 5 6 7 8; do
+    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+    [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] || return 1
+    [ "$p" != "$2" ] || return 0
+  done
+  return 1
 }
 
 # In the desktop app, clearing a chat was seen (2026-11-24) to start a new session in a new process, with no title,
@@ -219,30 +272,28 @@ host_file() {
 }
 
 # host_mine <keep>: true when this session ($claude_pid) may read and change its desktop chat's link: the chat has an id,
-# and no session holds the link or the one holding it isn't an ancestor of this one. A process tree is a few levels
-# deep, so the walk stops early.
+# and no session holds the link or the one holding it isn't an ancestor of this one.
 host_mine() {
-  local f holder started p i
+  local f holder started
   f=$(host_file "$1") && [ -n "${claude_pid:-}" ] || return 1
   # cut, not read: read drops an empty first field, as a chat with no binding writes.
   holder=$(cut -f2 "$f" 2>/dev/null)
   started=$(cut -f3 "$f" 2>/dev/null)
   [[ "${holder:-}" =~ ^[0-9]+$ ]] && [ "$holder" != "$claude_pid" ] || return 0
-  [ "$(ps -o lstart= -p "$holder" 2>/dev/null)" = "${started:-}" ] || return 0
-  p=$claude_pid
-  for i in 1 2 3 4 5 6 7 8; do
-    p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
-    [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] || return 0
-    [ "$p" != "$holder" ] || return 1
-  done
-  return 0
+  [ "$(proc_started "$holder")" = "${started:-}" ] || return 0
+  ! proc_inside "$claude_pid" "$holder"
 }
 
 # host_value <keep>, host_map <keep> <track|off>: read and write this session's desktop chat link.
 host_value() { host_mine "$1" && cut -f1 "$(host_file "$1")" 2>/dev/null; return 0; }
 host_map() {
+  local f started=""
   host_mine "$1" || return 0
-  printf '%s\t%s\t%s\n' "$2" "$claude_pid" "$(ps -o lstart= -p "$claude_pid" 2>/dev/null)" > "$(host_file "$1")"
+  f=$(host_file "$1")
+  # The Stop hook rewrites the link after every turn, so on Windows a session that holds it keeps the start time it has.
+  [ -z "$on_windows" ] || [ "$(cut -f2 "$f" 2>/dev/null)" != "$claude_pid" ] || started=$(cut -f3 "$f")
+  [ -n "$started" ] || started=$(proc_started "$claude_pid")
+  printf '%s\t%s\t%s\n' "$2" "$claude_pid" "$started" > "$f"
 }
 
 # Naming. trackside never renames a chat on its own: the first time a chat is bound, and when it moves to another track
@@ -969,11 +1020,12 @@ checkout_of() {
 # checkouts_in <text> <repo names, one per line>: the checkouts of those repos the text names a path in, once each. A
 # path is absolute, bare or in quotes or backticks (where it may hold spaces), taken without a trailing :line, #anchor
 # or punctuation. Only the first 50 paths are looked at: each costs a git call or two, about 40 ms (measured 2026-12-23),
-# and the hook has 10 s.
+# and the hook has 10 s. On Windows, C:\dir and C:/dir are read as /c/dir first.
 checkouts_in() {
-  local p
-  { printf '%s\n' "$1" | grep -oE '`/[^`]+`|"/[^"]+"' | sed -E 's/^[`"]//; s/[`"]$//'
-    printf '%s\n' "$1" | grep -oE '/[^][[:space:]"'"'"'`<>(){}|,;*]+'; } \
+  local p text="$1"
+  [ -z "$on_windows" ] || text=$(printf '%s\n' "$1" | sed -E 's#(^|[^A-Za-z0-9])([A-Za-z]):[\\/]+#\1/\L\2\E/#g; s#\\+#/#g')
+  { printf '%s\n' "$text" | grep -oE '`/[^`]+`|"/[^"]+"' | sed -E 's/^[`"]//; s/[`"]$//'
+    printf '%s\n' "$text" | grep -oE '/[^][[:space:]"'"'"'`<>(){}|,;*]+'; } \
     | sed -E 's/#.*$//; s/[.:!?]+$//; s/(:[0-9]+)+$//; s/[.:!?]+$//' | awk 'NF && !seen[$0]++' | head -n 50 \
     | while IFS= read -r p; do [ -e "$p" ] && checkout_of "$p"; done \
     | names="$2" awk -F'\t' 'BEGIN { n = split(ENVIRON["names"], a, "\n"); for (i = 1; i <= n; i++) want[a[i]] } ($2 in want) && !seen[$1]++'
