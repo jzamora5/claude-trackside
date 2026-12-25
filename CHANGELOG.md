@@ -8,6 +8,7 @@ trackside works on Windows, in Git Bash with `jq` installed. Before, no hook sta
 - Windows paths (`C:\dir\file`) are understood wherever Claude Code, git or a review brief gives them, so edits count as work to save.
 - `jq`'s Windows line endings no longer end up in names and paths, and Git Bash no longer rewrites text passed to it.
 - The scripts keep Unix line endings when git clones them on Windows.
+- A long section of `STATE.md` or another file the reload cuts is always cut short on its own. On any system, it was sometimes taken for an empty section and loaded whole, which pushed out the sections after it. The first test run on GitHub's Macs found this.
 - The hook tests run on macOS and Windows for every pull request. They no longer need `ed`, or `python3` on Windows, and no longer read the machine's global git ignore file.
 
 ## 0.29.1 · 2026-12-23

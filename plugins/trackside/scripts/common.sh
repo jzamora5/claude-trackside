@@ -732,7 +732,9 @@ emit_file() {
     i=${pick[$k]}
     [ "${inc[$i]}" = 0 ] || continue
     size=$(sed -n "${starts[$i]},${ends[$i]}p" "$f" | wc -c)
-    if ! sed -n "$(( starts[i] + 1 )),${ends[$i]}p" "$f" | grep -qvE '^[[:space:]]*(<!--.*-->)?[[:space:]]*$'; then
+    # Not grep -q: it stops at the first match, sed then fails on the closed pipe, and with pipefail a long section would
+    # count as empty.
+    if ! sed -n "$(( starts[i] + 1 )),${ends[$i]}p" "$f" | grep -vE '^[[:space:]]*(<!--.*-->)?[[:space:]]*$' >/dev/null; then
       inc[$i]=-1
       used=$(( used + size ))
       continue

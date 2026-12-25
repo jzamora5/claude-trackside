@@ -626,6 +626,10 @@ out=$(hook load-state '{"session_id":"s1","source":"resume"}')
 n=$(printf '%s' "$out" | wc -c | tr -d ' ')
 ok "even an oversized Current is cut short under 10,000 bytes ($n)" '[ "$n" -lt 10000 ] && [[ "$out" == *"[Cut short to stay under the hook output limit: Current. Read .trackside/shop/tickets/STATE.md for the rest of it.]"* ]]'
 cp "$K/shop/tickets/STATE.md" "$R/state-before-inbox"
+awk 'BEGIN { print "# State: shop/tickets\n\n## Current"; for (i = 1; i <= 20000; i++) print "- a line of a Current far longer than a pipe holds, number " i; print "\n## Next step\n- edit web/app.js" }' > "$K/shop/tickets/STATE.md"
+out=$(hook load-state '{"session_id":"s1","source":"resume"}' 2>/dev/null)
+ok "and a huge one isn't taken for an empty section and loaded whole, so Next step still loads" '[[ "$out" == *"[Cut short to stay under the hook output limit: Current."* && "$out" == *"edit web/app.js"* ]]'
+cp "$R/state-before-inbox" "$K/shop/tickets/STATE.md"
 { printf '# State: shop/tickets\n\n## Inbox\n'; for i in $(seq 1 110); do echo "- 2026-11-$((i % 28 + 1)) · shop/research · item $i: a long cross-track note that someone should fold in, with enough words"; done
   printf '\n## Current\n- Ticket: T-9 CURRENTMARK in progress [verified]\n\n## Next step\n- NEXTMARK run the tests\n'; } > "$K/shop/tickets/STATE.md"
 out=$(hook load-state '{"session_id":"s1","source":"resume"}')
