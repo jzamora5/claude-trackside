@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.ref }}
+  # A new push to a pull request replaces its last run; other runs each finish.
+  group: tests-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:

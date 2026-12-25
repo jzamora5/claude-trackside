@@ -5,15 +5,33 @@ H="$(cd "$(dirname "$0")/../plugins/trackside" && pwd)"
 R=$(mktemp -d "${TMPDIR:-/tmp}/trackside-test.XXXXXX")
 trap 'rm -rf "$R"' EXIT
 export CLAUDE_PROJECT_DIR="$R"
-# Settings and git configuration from the machine running the tests don't apply.
-unset ${!TRACKSIDE_@} COMPACT_LIMIT CLAUDE_CODE_AUTO_COMPACT_WINDOW CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_HOST_SESSION_ID
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+# Settings and git configuration from the machine running the tests don't apply, its global ignore file included.
+unset ${!TRACKSIDE_@} COMPACT_LIMIT CLAUDE_CODE_AUTO_COMPACT_WINDOW CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_HOST_SESSION_ID CLAUDE_PID
+export XDG_CONFIG_HOME="$R/no-config" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 K="$R/.trackside"
 st="$K/.state"
 pass=0; fail=0
 # ok <what> <check>: with SHOW set, a failed check also prints the start of $out.
 ok() { if eval "$2"; then pass=$((pass + 1)); echo "PASS $1"; else fail=$((fail + 1)); echo "FAIL $1"; [ -z "${SHOW:-}" ] || printf '%s\n' "${out:-}" | head -c 2500 | sed 's/^/    | /'; fi; }
-hook() { printf '%s' "$2" | "$H/hooks/$1.sh"; [ "$1" != load ] || printf '%s' "$2" | "$H/hooks/load-state.sh"; }
+# What differs on Windows, where the tests run in Git Bash. A hook gets its session's process id from Claude Code in
+# CLAUDE_PID there, and from its parent elsewhere, so own_pid gives CLAUDE_PID the Windows id of the shell that runs the
+# hook. Git Bash's ln -s copies, so a folder's link is a junction, and a program's is a script that starts the program.
+case "${OSTYPE:-}" in msys*|cygwin*) win=1 ;; *) win="" ;; esac
+own_pid() { [ -z "$win" ] || { read -r CLAUDE_PID < "/proc/$BASHPID/winpid"; export CLAUDE_PID; }; }
+# jq for Windows ends its lines with \r\n unless told not to, as the scripts tell it (common.sh).
+[ -z "$win" ] || jq() { command jq -b "$@"; }
+own_pid
+me=${CLAUDE_PID:-$$}
+started() { (. "$H/scripts/common.sh"; proc_started "$1"); }
+link_dir() { if [ -n "$win" ]; then MSYS_NO_PATHCONV=1 cmd.exe /c mklink /J "$(cygpath -w "$2")" "$(cygpath -w "$1")" >/dev/null; else ln -s "$1" "$2"; fi; }
+link_programs() {
+  local d="$1" c p; shift
+  for c in "$@"; do
+    p=$(command -v "$c")
+    if [ -n "$win" ]; then printf '#!/bin/sh\nexec "%s" "$@"\n' "$p" > "$d/$c"; chmod +x "$d/$c"; else ln -s "$p" "$d/$c"; fi
+  done
+}
+hook() { own_pid; printf '%s' "$2" | "$H/hooks/$1.sh"; [ "$1" != load ] || printf '%s' "$2" | "$H/hooks/load-state.sh"; }
 q() { git -C "$1" "${@:2}" >/dev/null 2>&1; }
 bound() { cat "$st/track-$1" 2>/dev/null; }
 # A track's unsaved-work note: nd <track> is its folder; note_add <track> <session> <-|ended> [seconds] [kinds] writes a
@@ -163,7 +181,7 @@ ok "a typed /trackside:start off is left to the start skill, with no save asked 
 out=$(bash "$H/scripts/bind.sh" "$R" b4 off)
 ok "whose bind script unbinds it" '[ "$(bound b4)" = off ] && [ "$out" = "Unbound this chat from shop/tickets. Its work since the last save wasn'"'"'t saved there." ]'
 B=$(mktemp -d "${TMPDIR:-/tmp}/trackside-nojq.XXXXXX")
-for c in dirname mkdir cat basename wc tr rm grep sed head touch awk find sort cut paste date cksum mktemp mv ls; do ln -s "$(command -v "$c")" "$B/$c"; done
+link_programs "$B" dirname mkdir cat basename wc tr rm grep sed head touch awk find sort cut paste date cksum mktemp mv ls
 out=$(PATH="$B" /bin/bash "$H/scripts/bind.sh" "$R" j1 shop/research)
 ok "without jq, binding says trackside's hooks are off" '[[ "$out" == *"Bound this chat to shop/research."* && "$out" == *"jq isn'"'"'t installed"* ]]'
 out=$(bash "$H/scripts/bind.sh" "$R" j2 shop/research)
@@ -306,7 +324,7 @@ ok "outside the desktop app there's no such link" '[ ! -f "$st/track-h5" ]'
 printf 'shop/research\n' > "$st/track-h6"
 CLAUDE_CODE_HOST_SESSION_ID=local_t3 hook stop '{"session_id":"h6","stop_hook_active":false}'
 ok "a desktop chat bound before the link existed gets it at the end of its next turn" '[ "$(cut -f1 "$st/host-local_t3")" = shop/research ]'
-printf 'shop/tickets\t%s\t%s\n' "$$" "$(ps -o lstart= -p $$)" > "$st/host-local_t4"
+printf 'shop/tickets\t%s\t%s\n' "$me" "$(started "$me")" > "$st/host-local_t4"
 out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t4 hook load '{"session_id":"h7","source":"startup"}')
 ok "a claude started from inside a desktop chat doesn't take that chat's track" '[ -z "$(bound h7)" ] && [[ "$out" == *"No track is bound"* ]]'
 ( CLAUDE_CODE_HOST_SESSION_ID=local_t4 hook bind '{"session_id":"h7","prompt":"/trackside:start shop/research"}' >/dev/null )
@@ -316,16 +334,44 @@ sleep 0 & gone=$!; wait "$gone"
 printf 'shop/tickets\t%s\t%s\n' "$gone" "Mon Jan  1 00:00:00 2024" > "$st/host-local_t4"
 out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t4 hook load '{"session_id":"h8","source":"startup"}')
 ok "once the session holding the link has ended, the chat's next session takes it" '[ "$(bound h8)" = shop/tickets ]'
-printf 'shop/research\t%s\t%s\n' "$$" "Mon Jan  1 00:00:00 2024" > "$st/host-local_t4"
+printf 'shop/research\t%s\t%s\n' "$me" "Mon Jan  1 00:00:00 2024" > "$st/host-local_t4"
 out=$(CLAUDE_CODE_HOST_SESSION_ID=local_t4 hook load '{"session_id":"h9","source":"startup"}')
 ok "as it does when a later process got the holder's id, which its start time tells apart" '[ "$(bound h9)" = shop/research ]'
 rm -f "$st/host-local_t5"
 out=$( ( CLAUDE_CODE_HOST_SESSION_ID=local_t5 hook load '{"session_id":"h10","source":"startup"}' >/dev/null; cut -f1 "$st/host-local_t5"; cut -f2 "$st/host-local_t5" ) )
 ok "a desktop chat with no track still claims its link when it starts" '[ "$(head -1 <<<"$out")" = "" ] && [[ "$(sed -n 2p <<<"$out")" =~ ^[0-9]+$ ]]'
-printf '\t%s\t%s\n' "$$" "$(ps -o lstart= -p $$)" > "$st/host-local_t5"
+printf '\t%s\t%s\n' "$me" "$(started "$me")" > "$st/host-local_t5"
 ( CLAUDE_CODE_HOST_SESSION_ID=local_t5 hook bind '{"session_id":"h11","prompt":"/trackside:start shop/research"}' >/dev/null )
 ok "so a claude started inside it can't put a track on that link" '[ -z "$(cut -f1 "$st/host-local_t5")" ]'
 rm -f "${st:?}"/host-local_t* "${st:?}"/track-h[0-9]* "${st:?}"/unbound-h[0-9]* "${st:?}"/pending-h[0-9]*
+
+echo "--- Windows"
+bad=""
+while IFS= read -r c; do
+  p=${c#'exec "${CLAUDE_PLUGIN_ROOT}/'}; p=${p%'"'}
+  [ "$c" = "exec \"\${CLAUDE_PLUGIN_ROOT}/$p\"" ] && [ -x "$H/$p" ] || bad="$bad $c"
+done <<<"$(jq -r '.hooks[][].hooks[] | if has("args") then "args: " + .command else .command end' "$H/hooks/hooks.json")"
+ok "every hook starts through a shell, since Windows can't start a script itself, with exec, so the hook's parent is still Claude Code${bad:+ (not:$bad)}" '[ -z "$bad" ]'
+if [ -n "$win" ]; then
+  wr=$(cygpath -w "$R")
+  out=$(. "$H/scripts/common.sh"; canon "$wr\\api\\new\\cart.js"; echo; canon "$(cygpath -m "$R")/api/"; echo; canon "$R/api")
+  ok "C:\\ and C:/ paths, a file that doesn't exist yet included, come out as Git Bash's" '[ "$out" = "$(printf "%s/api/new/cart.js\n%s/api\n%s/api" "$R" "$R" "$R")" ]'
+  hook bind '{"session_id":"wn1","prompt":"/trackside:start shop/tickets"}' >/dev/null
+  win_edit() { own_pid; jq -nc --arg f "$1" --arg c "$wr" '{session_id: "wn1", hook_event_name: "PostToolUse", tool_name: "Edit", cwd: $c, tool_input: {file_path: $f}}' | CLAUDE_PROJECT_DIR="$(cygpath -m "$R")" "$H/hooks/track.sh" >/dev/null; }
+  win_edit "$wr\\api\\cart.js"
+  ok "an edit Claude Code reports with a C:\\ path marks the chat dirty" '[ -f "$st/dirty-wn1" ]'
+  win_edit "$wr\\.trackside\\shop\\tickets\\STATE.md"
+  ok "and one of the track's state saves it and stamps the repos" '[ ! -f "$st/dirty-wn1" ] && [ -f "$st/saved-wn1" ] && [ "$(cut -f1 "$st/stamp-shop@tickets" | tr "\n" " ")" = "api web " ]'
+  rm -f "${st:?}"/*-wn1 "${st:?}"/stamp-shop@tickets*
+  out=$(. "$H/scripts/common.sh"; checkouts_in "Review the PR in \`$wr\\api\` and $(cygpath -m "$R")/web:12." "$(printf 'api\nweb')")
+  ok "a review brief's C:\\ and C:/ paths name their checkouts" '[ "$out" = "$(printf "%s/api\tapi\n%s/web\tweb" "$R" "$R")" ]'
+  out=$(. "$H/scripts/common.sh"; jq -nr --arg a "$H" --arg b "$(printf 'one\ntwo')" '$a, $b')
+  ok "jq gets text that looks like a path unchanged, and its lines end in \\n" '[ "$out" = "$(printf "%s\none\ntwo" "$H")" ]'
+  # timeout replaces itself with the program it starts, so for Windows that program's parent is gone.
+  inside() { timeout 60 bash -c 'read -r w < "/proc/$$/winpid"; . "$1/scripts/common.sh"; proc_inside "$w" "$2"; echo $?' _ "$H" "$1"; }
+  out="$(inside "$me") $(inside 999999)"
+  ok "a process started through another program is found inside the one that started it, and not inside others" '[ "$out" = "0 1" ]'
+fi
 
 echo "--- a chat that moved to another folder"
 M=$(mktemp -d "${TMPDIR:-/tmp}/trackside-moved.XXXXXX")
@@ -540,7 +586,7 @@ out=$(printf '%s' '{"session_id":"s1","trigger":"manual"}' | "$H/hooks/compact.s
 ok "a compaction fresh didn't ask for gets no instructions from trackside" '[ -z "$out" ]'
 touch "$st/fresh-s1"
 out=$(printf '%s' '{"session_id":"s1","trigger":"manual"}' | "$H/hooks/compact.sh")
-ok "one fresh asked for gets its instructions from trackside, so the user types only /compact" '[ "$out" = "Keep only the current task; the track'"'"'s files hold the rest." ] && [ -f "$st/compacting-s1" ] && [ ! -f "$st/fresh-s1" ] && [ "$(jq -r ".hooks.PreCompact[0].hooks[0].command" "$H/hooks/hooks.json")" = "\${CLAUDE_PLUGIN_ROOT}/hooks/compact.sh" ]'
+ok "one fresh asked for gets its instructions from trackside, so the user types only /compact" '[ "$out" = "Keep only the current task; the track'"'"'s files hold the rest." ] && [ -f "$st/compacting-s1" ] && [ ! -f "$st/fresh-s1" ] && [ "$(jq -r ".hooks.PreCompact[0].hooks[0].command" "$H/hooks/hooks.json")" = "exec \"\${CLAUDE_PLUGIN_ROOT}/hooks/compact.sh\"" ]'
 out=$(hook load '{"session_id":"s1","source":"compact"}')
 ok "a compaction /trackside:fresh asked for starts the count over, like a clear" '[ ! -f "$st/compactions-s1" ] && [[ "$out" == *"just compacted for /trackside:fresh"* && "$out" == *"Active track: shop/tickets"* ]]'
 out=$(printf '%s' '{"session_id":"s1","source":"compact"}' | "$H/hooks/notice.sh")
@@ -593,14 +639,14 @@ out=$(hook load '{"session_id":"s1","source":"resume"}')
 ok "with no fixed size limit, a 5,000-byte CONTEXT.md loads whole, rules included" '[[ "$out" == *"- the last rule"* ]]'
 printf '# Track: shop/tickets\n**Goal:** ship tickets\n' > "$K/shop/tickets/CONTEXT.md"
 cp "$K/shop/tickets/STATE.md" "$st/state-backup"
-ok "the reload is two SessionStart hooks, so STATE.md has an output of its own" '[ "$(jq -r ".hooks.SessionStart[0].hooks[].command" "$H/hooks/hooks.json" | tr "\n" " ")" = "\${CLAUDE_PLUGIN_ROOT}/hooks/load.sh \${CLAUDE_PLUGIN_ROOT}/hooks/load-state.sh " ]'
+ok "the reload is two SessionStart hooks, so STATE.md has an output of its own" '[ "$(jq -r ".hooks.SessionStart[0].hooks[].command" "$H/hooks/hooks.json" | tr "\n" " ")" = "exec \"\${CLAUDE_PLUGIN_ROOT}/hooks/load.sh\" exec \"\${CLAUDE_PLUGIN_ROOT}/hooks/load-state.sh\" " ]'
 one=$(printf '{"session_id":"s1","source":"resume"}' | "$H/hooks/load.sh"); two=$(hook load-state '{"session_id":"s1","source":"resume"}')
 ok "load.sh carries FEATURE.md and CONTEXT.md, and load-state.sh STATE.md" '[[ "$one" == *"=== FEATURE.md"* && "$one" == *"=== CONTEXT.md"* && "$one" != *"=== STATE.md"* && "$two" == *"=== STATE.md"* && "$two" == "The state of shop/tickets"* ]]'
 out=$(printf '%s' '{"session_id":"cleared-n1","source":"clear","session_title":"shop/research"}' | "$H/hooks/notice.sh")
 ok "after /clear the user is shown the track the chat is bound to" '[ "$(jq -r .systemMessage <<<"$out")" = "trackside: this chat is bound to shop/research." ]'
 out=$(printf '%s' '{"session_id":"nobody-n2","source":"startup"}' | "$H/hooks/notice.sh")
 ok "and nothing for a chat that isn't bound" '[ -z "$out" ]'
-ok "the notice runs when a chat starts over: at startup, after /clear, in a fork and at a compaction, where it speaks only for fresh" '[ "$(jq -r ".hooks.SessionStart[] | select(.hooks[].command | endswith(\"/notice.sh\")) | .matcher" "$H/hooks/hooks.json")" = "startup|clear|fork|compact" ]'
+ok "the notice runs when a chat starts over: at startup, after /clear, in a fork and at a compaction, where it speaks only for fresh" '[ "$(jq -r ".hooks.SessionStart[] | select(.hooks[].command | contains(\"/notice.sh\")) | .matcher" "$H/hooks/hooks.json")" = "startup|clear|fork|compact" ]'
 out=$(hook load-state '{"session_id":"nobody-v9","source":"startup"}')
 ok "the state hook says nothing in a chat that isn't bound" '[ -z "$out" ]'
 out=$(hook load-state '{"session_id":"cleared-v9","source":"clear","session_title":"shop/research"}')
@@ -1104,12 +1150,16 @@ mkdir -p "$AK/app/big"
 printf '# Track: app/big\n\n**Read on start:**\n- `NOTES.md`\n\n**Rules for this track:**\n%s\n' "$(for i in $(seq 1 30); do echo "- rule number $i that keeps the context file near its size limit"; done)" > "$AK/app/big/CONTEXT.md"
 { printf '# State: app/big\n\n## Inbox\n- 2026-10-20 · app/main · a note · affects tickets\n\n## Current\n- [verified] work\n\n## Next step\n- go\n\n## Tickets\n'; for i in $(seq 1 60); do echo "- [ ] T-$i: a ticket with a title long enough to fill the file — acceptance: a test"; done; } > "$AK/app/big/STATE.md"
 for i in $(seq 1 500); do echo "- a reference note line number $i with some words in it"; done > "$AK/app/big/NOTES.md"
-ms() { python3 -I -c 'import subprocess, sys, time; t = time.time(); subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(int((time.time() - t) * 1000))' "$@"; }
+# Windows has no python3 by default, and Git Bash there is recent enough to have EPOCHREALTIME, which macOS's bash isn't.
+ms() { [ -z "$win" ] || { local t=${EPOCHREALTIME/[.,]/}; "$@" >/dev/null 2>&1; echo $(( (${EPOCHREALTIME/[.,]/} - t) / 1000 )); return; }; python3 -I -c 'import subprocess, sys, time; t = time.time(); subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(int((time.time() - t) * 1000))' "$@"; }
 # best <before> <command...>: the fastest of three runs, each after <before>, so a busy machine doesn't fail the test.
+# limit <ms> <ms on Windows>: Git Bash takes several times as long to start a program, and the scripts start many. The
+# limits there are about twice what a laptop took (2026-12-24), and below the 10 s a hook has.
+limit() { if [ -n "$win" ]; then echo "$2"; else echo "$1"; fi; }
 best() { local b=$1 t m=; shift; for _ in 1 2 3; do eval "$b"; t=$(ms "$@"); [ -n "$m" ] && [ "$m" -le "$t" ] || m=$t; done; echo "$m"; }
 cold=$(best 'rm -f "$AS/audit-app@big"' bash "$H/scripts/audit.sh" "$A" app/big start); warm=$(best : bash "$H/scripts/audit.sh" "$A" app/big save)
-ok "a full check of a large track takes under 500 ms (${cold} ms)" '[ "$cold" -lt 500 ]'
-ok "an unchanged track is skipped in under 200 ms (${warm} ms)" '[ "$warm" -lt 200 ]'
+ok "a full check of a large track takes under $(limit 500 5000) ms (${cold} ms)" '[ "$cold" -lt "$(limit 500 5000)" ]'
+ok "an unchanged track is skipped in under $(limit 200 1500) ms (${warm} ms)" '[ "$warm" -lt "$(limit 200 1500)" ]'
 G2=$(mktemp -d "${TMPDIR:-/tmp}/trackside-audit2.XXXXXX"); mkdir -p "$G2/.trackside/app/main"
 printf '# State: app/main\n\n## Current\n- State as of today:\n  - [verified] the parser works\n\n## Next step\n- go\n' > "$G2/.trackside/app/main/STATE.md"
 out=$(bash "$H/scripts/audit.sh" "$G2" app/main start)
@@ -1178,8 +1228,8 @@ ok "a feature without source docs gets no such line" '[[ "$out" != *"source of t
 awk 'BEGIN { for (i = 1; i <= 300; i++) { printf "## Section %d\n| AD-%d | 2026-10-01 | a decision row |\n", i, i; for (j = 0; j < 22; j++) print "Body text of the section, long enough to make the file about as large as a real RFC is." } }' > "$D/docs/rfc.md"
 cold=$(best 'rm -f "$DD"' bash -c 'printf "%s" "$1" | CLAUDE_PROJECT_DIR="$2" "$3/hooks/track.sh"' _ "{\"session_id\":\"d1\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$DK/ship/main/STATE.md\"}}" "$D" "$H")
 warm=$(best : bash -c 'printf "%s" "$1" | CLAUDE_PROJECT_DIR="$2" "$3/hooks/track.sh"' _ "{\"session_id\":\"d1\",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$DK/ship/main/STATE.md\"}}" "$D" "$H")
-ok "a save that indexes a $(( $(wc -c < "$D/docs/rfc.md") / 1024 )) KB doc takes under 2 s (${cold} ms)" '[ "$cold" -lt 2000 ] && has "$DD" docs/rfc.md a AD-300'
-ok "and once it's indexed, a save takes under 1 s (${warm} ms)" '[ "$warm" -lt 1000 ]'
+ok "a save that indexes a $(( $(wc -c < "$D/docs/rfc.md") / 1024 )) KB doc takes under $(limit 2000 8000) ms (${cold} ms)" '[ "$cold" -lt "$(limit 2000 8000)" ] && has "$DD" docs/rfc.md a AD-300'
+ok "and once it's indexed, a save takes under $(limit 1000 6000) ms (${warm} ms)" '[ "$warm" -lt "$(limit 1000 6000)" ]'
 rm -rf "$D"
 
 echo "--- tracks whose items start clean"
@@ -1245,7 +1295,7 @@ for i in $(seq 1 12); do printf -- '- api#%s\n' "$((100 + i))"; done >> "$PK/sho
 PATH="$GB:$PATH" bash "$H/scripts/prs.sh" "$P" shop/tickets >/dev/null
 ok "it asks about at most 10 per run" '[ "$(wc -l < "$GB/calls" | tr -d " ")" = 10 ]'
 NG=$(mktemp -d "${TMPDIR:-/tmp}/trackside-nogh.XXXXXX")
-for c in dirname cat grep sort git awk sed tr head wc; do ln -s "$(command -v "$c")" "$NG/$c"; done
+link_programs "$NG" dirname cat grep sort git awk sed tr head wc
 out=$(PATH="$NG" /bin/bash "$H/scripts/prs.sh" "$P" shop/tickets; echo "exit=$?")
 ok "without gh it prints nothing and succeeds" '[ "$out" = "exit=0" ]'
 ok "next runs it, read-only, and done names the pull request in the Done-log line" 'grep -q "scripts/prs.sh" "$H/skills/next/SKILL.md" && grep -q "It only reads from GitHub" "$H/skills/next/SKILL.md" && grep -q "add it to the ticket'"'"'s Done-log line as \`<repo>#<number>\`" "$H/skills/done/SKILL.md"'
@@ -1375,7 +1425,7 @@ ok "so a save stamps an annotated repo too" '[ "$(cut -f1 "$YS/stamp-f@a" | tr "
 printf 'f/a\n' > "$YS/track-y2"; touch "$YS/dirty-y2"
 printf '{"session_id":"y2","tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$YK/f/a/STATE.md" | CLAUDE_PROJECT_DIR="$Y/" "$H/hooks/track.sh" >/dev/null
 ok "a save counts when the project folder is named with a trailing slash" '[ -f "$YS/saved-y2" ] && [ ! -f "$YS/dirty-y2" ]'
-ln -s "$Y" "$Y-link"; touch "$YS/dirty-y2"; rm -f "$YS/saved-y2"
+link_dir "$Y" "$Y-link"; touch "$YS/dirty-y2"; rm -f "$YS/saved-y2"
 printf '{"session_id":"y2","tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$Y-link/.trackside/f/a/STATE.md" | CLAUDE_PROJECT_DIR="$Y" "$H/hooks/track.sh" >/dev/null
 ok "or the file through a symlink to it" '[ -f "$YS/saved-y2" ] && [ ! -f "$YS/dirty-y2" ]'
 rm -f "$Y-link"
@@ -1447,7 +1497,7 @@ ok "while the whole file is" '[[ "$out" == *"Read at every start but large: .tra
 
 # A rename or close reaches the chats on the track, and a parsed hook input is read once.
 ok "every hook reads its input with one jq call" '[ "$(grep -c "jq -r" "$H/hooks/lib.sh")" = 2 ] && ! grep -q "field \\." "$H"/hooks/{load,bind,track,stop,end,compact,notice,load-state}.sh'
-mkdir -p "$Y/bin"; printf '#!/bin/sh\necho x >> "%s/jq-calls"\nexec "%s" "$@"\n' "$Y" "$(command -v jq)" > "$Y/bin/jq"; chmod +x "$Y/bin/jq"
+mkdir -p "$Y/bin"; printf '#!/bin/sh\necho x >> "%s/jq-calls"\nexec "%s" "$@"\n' "$Y" "$(type -P jq)" > "$Y/bin/jq"; chmod +x "$Y/bin/jq"
 printf '{"session_id":"y1","tool_name":"Bash","tool_input":{"command":"ls"}}' | PATH="$Y/bin:$PATH" CLAUDE_PROJECT_DIR="$Y" "$H/hooks/track.sh"
 ok "a Bash call that doesn't name STATE.md stops before any jq call" '[ ! -f "$Y/jq-calls" ]'
 printf '{"session_id":"y1","tool_name":"Bash","tool_input":{"command":"cat .trackside/f/a/STATE.md"}}' | PATH="$Y/bin:$PATH" CLAUDE_PROJECT_DIR="$Y" "$H/hooks/track.sh"
@@ -1561,11 +1611,11 @@ ok "trackside's git reads skip git's optional index lock" '[ "$(. "$H/scripts/co
 # Pull requests: each mention counts, not the line.
 GB="$V/gh-bin"; mkdir -p "$GB"; printf '#!/bin/sh\necho "MERGED 2026-12-01"\n' > "$GB/gh"; chmod +x "$GB/gh"
 printf '# Feature: demo\n\n**Repos:** api, web\n' > "$VK/demo/FEATURE.md"
-printf '%s\n' '/^## Done log/a' '- T-5 · api#12 (merged 2026-11-30), web#40, and origin/qa merged into the branch' . w q | ed -s "$VK/demo/tickets/STATE.md"
+awk '{ print } /^## Done log/ { print "- T-5 · api#12 (merged 2026-11-30), web#40, and origin/qa merged into the branch" }' "$VK/demo/tickets/STATE.md" > "$V/s" && mv "$V/s" "$VK/demo/tickets/STATE.md"
 chmod 644 "$VK/demo/tickets/STATE.md"
 out=$(PATH="$GB:$PATH" bash "$H/scripts/prs.sh" "$V" demo/tickets)
 ok "a pull request on a line that says merged elsewhere is still checked, and one already marked isn't" '[ "$out" = "web#40: merged 2026-12-01" ] && grep -q "web#40 (merged 2026-12-01)" "$VK/demo/tickets/STATE.md" && [ "$(grep -o "api#12 (merged" "$VK/demo/tickets/STATE.md" | wc -l | tr -d " ")" = 1 ]'
-ok "marking keeps STATE.md's permissions" '[ "$(stat -f %Lp "$VK/demo/tickets/STATE.md")" = 644 ]'
+ok "marking keeps STATE.md's permissions" '[ "$(stat -c %a "$VK/demo/tickets/STATE.md" 2>/dev/null || stat -f %Lp "$VK/demo/tickets/STATE.md")" = 644 ]'
 ( cd "$V" && git -C .trackside checkout -q -- demo/FEATURE.md demo/tickets/STATE.md 2>/dev/null )
 
 # Renaming a track doesn't bring back Inbox lines a chat has seen.
@@ -1680,7 +1730,7 @@ gate "$(sin g1 fintech-ai:pre-pr "Check $W.")" >/dev/null
 
 q "$W" checkout -b feat-d; printf 'six\n' > "$W/app.js"; q "$W" commit -am "d"
 q "$W" worktree add --detach "$G/wt one" HEAD; printf 'seven\n' > "$G/wt one/app.js"; q "$G/wt one" commit -am "in the worktree"
-ln -s "$W/node_modules" "$G/wt one/node_modules"
+link_dir "$W/node_modules" "$G/wt one/node_modules"
 out=$(gate "$(ain g1 "Review the PR in \`$G/wt one\` at head $(wh "$G/wt one"); ODS's focus code is in \`$G/wt one/node_modules/ods/Modal.js\`:12.")")
 ok "a worktree is its repo, a path with a space in backticks names it, and a symlinked reference isn't held" '[ "$(dec "$out")" = deny ] && [[ "$(why "$out")" == *"- web at $(wh "$G/wt one") ($G/wt one):"* && "$(why "$out")" != *"($W)"* ]]'
 out=$(gate "$(ain g1 "Review the PR in \`$G/wt one\`: head $(wh "$G/wt one"), base $(wh "$W") in $W.")")
@@ -1700,7 +1750,7 @@ ok "only the user can run /trackside:skip-checks" 'grep -qx "disable-model-invoc
 FB="$G/fake-bin"; mkdir -p "$FB"; printf '#!/bin/sh\nexit 69\n' > "$FB/git"; chmod +x "$FB/git"
 out=$(printf '%s' "$(ain g1 "Review the PR in \`$G/wt one\` at head $(wh "$G/wt one").")" | PATH="$FB:$PATH" CLAUDE_PROJECT_DIR="$G" "$H/hooks/gate.sh"; echo "exit=$?")
 ok "when git fails, the review starts" '[ "$out" = "exit=0" ]'
-ok "the hook holds subagents before they start, and records skills after their call has run" '[ "$(jq -r "[.hooks.PreToolUse[], .hooks.PostToolUse[] | select(.hooks[].command | endswith(\"gate.sh\")) | .matcher] | join(\",\")" "$H/hooks/hooks.json")" = "Agent|Task,Skill" ]'
+ok "the hook holds subagents before they start, and records skills after their call has run" '[ "$(jq -r "[.hooks.PreToolUse[], .hooks.PostToolUse[] | select(.hooks[].command | contains(\"/gate.sh\")) | .matcher] | join(\",\")" "$H/hooks/hooks.json")" = "Agent|Task,Skill" ]'
 out=$(gate "$(sin g1 fintech-ai:pre-pr "Check $W." | jq -c '.hook_event_name = "PreToolUse"')")
 ok "a skill call that hasn't run yet isn't recorded" '[ -z "$out" ] && [ "$(grep -c "^$(git -C "$W" rev-parse HEAD)	skill:" "$GS/checks")" = 0 ]'
 rm -rf "${G:?}"
