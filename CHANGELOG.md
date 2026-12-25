@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.30.0 · 2026-12-24
+
+trackside works on Windows, in Git Bash with `jq` installed. Before, no hook started there: each failed with an error at every message, so nothing was saved or reloaded.
+- The hooks start through a shell, since Windows can't start a script itself. On macOS they run as before, as direct children of Claude Code.
+- On Windows, a session's process comes from `CLAUDE_PID`. A hook's parent is always process 1 in Git Bash, so all chats would have shared one record of the chat just cleared. A `claude` started from inside a desktop chat is recognized there too, even through a program that replaces itself, such as `timeout`.
+- Windows paths (`C:\dir\file`) are understood wherever Claude Code, git or a review brief gives them, so edits count as work to save.
+- `jq`'s Windows line endings no longer end up in names and paths, and Git Bash no longer rewrites text passed to it.
+- The scripts keep Unix line endings when git clones them on Windows.
+- A long section of `STATE.md` or another file the reload cuts is always cut short on its own. On any system, it was sometimes taken for an empty section and loaded whole, which pushed out the sections after it. The first test run on GitHub's Macs found this.
+- The hook tests run on macOS and Windows for every pull request. They no longer need `ed`, or `python3` on Windows, and no longer read the machine's global git ignore file.
+
 ## 0.29.1 · 2026-12-23
 
 - A review held for uncommitted changes now tells the agent to commit only the files that belong to the change, and to tell the user about anything else in the way. It no longer suggests removing files, which could have led an agent to delete work or commit stray files to get past the hold.

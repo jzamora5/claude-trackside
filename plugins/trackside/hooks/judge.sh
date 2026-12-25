@@ -38,7 +38,7 @@ last=$(field .last_assistant_message)
 # the hook's input too.
 [ -z "$last" ] || jq -n -c --arg x "${last:0:1500}" '{r: "ASSISTANT", x: $x}' >> "$w/messages"
 norm() { tr -s ' \t\r\n' ' ' | tr -d '*`'; }
-jq -r 'select(.r == "ASSISTANT") | .x' "$w/messages" | norm > "$w/said"
+jq -r 'select(.r == "ASSISTANT") | .x' < "$w/messages" | norm > "$w/said"
 {
   for f in "$keep/${binding%%/*}/FEATURE.md" "$keep/${binding%%/*}/DECISIONS.md" "$keep/$binding/CONTEXT.md" \
     "$keep/$binding/LESSONS.md" "$keep/$binding/STATE.md"; do
@@ -47,7 +47,7 @@ jq -r 'select(.r == "ASSISTANT") | .x' "$w/messages" | norm > "$w/said"
     norm < "$f" > "$w/file-${f##*/}"
   done
   printf '=== CHAT ===\n'
-  jq -r '"\(.r): \(.x)\n"' "$w/messages"
+  jq -r '"\(.r): \(.x)\n"' < "$w/messages"
 } > "$w/prompt"
 # Claude Code's docs say --tools "" doesn't remove MCP tools, and an MCP server was seen (2026-11) to connect on its own
 # despite --strict-mcp-config.

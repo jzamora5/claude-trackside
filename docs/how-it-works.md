@@ -13,6 +13,7 @@ The details behind the [README](../README.md): how chats bind to tracks, when st
 - [Pull requests and repo lessons](#pull-requests-and-repo-lessons)
 - [Closing and cleanup](#closing-and-cleanup)
 - [Worktree sessions](#worktree-sessions)
+- [Windows](#windows)
 - [The .trackside folder](#the-trackside-folder)
 
 ## Features, tracks and files
@@ -196,6 +197,15 @@ For a stream of separate items, such as pull request reviews, only the track's `
 ## Worktree sessions
 
 Freshness checks the worktree the session works in. In a `--worktree` or `EnterWorktree` session, Claude Code blocks edits to the main checkout. So if `.trackside/` is inside the repo the worktree came from, the chat can read its track but can't save it. trackside doesn't ask it to, and the agent says so in its first reply. Whether a session works in a worktree is settled when it starts, so a main-checkout chat that `cd`s into a worktree, say to run its tests, still saves. Keep `.trackside/` in a folder above your repos, or work on the track from a session in the main checkout.
+
+## Windows
+
+trackside's scripts run in Git Bash there, the bash Claude Code uses for hooks, and need `jq` like everywhere else.
+- **Starting hooks:** Windows can't start a script itself, so `hooks.json` has a shell start each one. The shell replaces itself with the hook (`exec`), so on macOS a hook's parent is still Claude Code, which is how trackside tells one session's process from another's.
+- **Telling sessions apart:** in Git Bash a hook can't see its parent, so on Windows it uses the process id Claude Code gives hooks in `CLAUDE_PID`. If that's missing, a chat is found after `/clear` only by its title.
+- **Paths:** `C:\dir\file` and `C:/dir/file` are read as Git Bash's `/c/dir/file`, and paths in trackside's messages have that form when they're absolute.
+
+The code that's only for Windows is behind one check in `scripts/common.sh`, so macOS runs none of it.
 
 ## The .trackside folder
 
