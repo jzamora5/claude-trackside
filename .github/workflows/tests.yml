@@ -1,0 +1,42 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hooks:
+    strategy:
+      # One system's failures say nothing about the other's.
+      fail-fast: false
+      matrix:
+        include:
+          # macOS's own bash, 3.2, is the oldest one the scripts support.
+          - os: macos-latest
+            shell: /bin/bash {0}
+          # "bash" is Git Bash here, the one Claude Code runs hooks with on Windows.
+          - os: windows-latest
+            shell: bash
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Versions
+        run: |
+          bash --version | head -n 1
+          jq --version
+          git --version
+      - name: Hook and script tests
+        run: bash tests/hooks.test.sh
