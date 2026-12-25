@@ -3,6 +3,9 @@
 set -uo pipefail
 H="$(cd "$(dirname "$0")/../plugins/trackside" && pwd)"
 R=$(mktemp -d "${TMPDIR:-/tmp}/trackside-test.XXXXXX")
+# On Windows the temp folder can have two names, /tmp and one under /c/Users, when its Windows path is a short one
+# (RUNNER~1). A C:\ path comes back as the second, so the tests use the name that a trip through Windows gives.
+if command -v cygpath >/dev/null; then R=$(cd "$(cygpath -m -l "$R")" && pwd) || exit 1; fi
 trap 'rm -rf "$R"' EXIT
 export CLAUDE_PROJECT_DIR="$R"
 # Settings and git configuration from the machine running the tests don't apply, its global ignore file included.
