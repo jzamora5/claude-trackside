@@ -3,7 +3,7 @@ name: tests
 on:
   pull_request:
   push:
-    branches: [main, windows-support]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
