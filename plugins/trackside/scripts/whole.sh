@@ -30,7 +30,7 @@ setting() {
   local k="$1" v="" f x
   shift
   for f in "$@"; do
-    x=$(jq -r --arg k "$k" '.[$k] // empty' "$f" 2>/dev/null) && [ -n "$x" ] && v=$x
+    [ -f "$f" ] && x=$(jq -r --arg k "$k" '.[$k] // empty' < "$f" 2>/dev/null) && [ -n "$x" ] && v=$x
   done
   printf '%s' "$v"
 }

@@ -5,8 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/bind.sh",
-            "args": [],
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/bind.sh\"",
             "timeout": 10
           }
         ]
@@ -18,14 +17,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/load.sh",
-            "args": [],
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/load.sh\"",
             "timeout": 15
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/load-state.sh",
-            "args": [],
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/load-state.sh\"",
             "timeout": 15
           }
         ]
@@ -35,8 +32,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/notice.sh",
-            "args": [],
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/notice.sh\"",
             "timeout": 10
           }
         ]
@@ -47,8 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/compact.sh",
-            "args": [],
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/compact.sh\"",
             "timeout": 10
           }
         ]
@@ -60,8 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/track.sh",
-            "args": [],
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/track.sh\"",
             "timeout": 10
           }
         ]
@@ -71,8 +65,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/gate.sh",
-            "args": [],
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.sh\"",
             "timeout": 10
           }
         ]
@@ -83,14 +76,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/stop.sh",
-            "args": [],
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/stop.sh\"",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/judge.sh",
-            "args": [],
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/judge.sh\"",
             "async": true,
             "timeout": 120
           }
@@ -103,8 +94,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/track.sh",
-            "args": [],
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/track.sh\"",
             "timeout": 10
           }
         ]
@@ -114,8 +104,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/gate.sh",
-            "args": [],
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.sh\"",
             "timeout": 10
           }
         ]
@@ -126,8 +115,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/end.sh",
-            "args": []
+            "command": "exec \"${CLAUDE_PLUGIN_ROOT}/hooks/end.sh\""
           }
         ]
       }

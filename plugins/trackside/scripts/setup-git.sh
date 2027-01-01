@@ -17,7 +17,7 @@ for what in "$@"; do
       git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "The project isn't a git repo, so there's nothing to keep .trackside/ out of."; continue; }
       git -C "$root" check-ignore -q .trackside && continue
       ex=$(git -C "$root" rev-parse --git-path info/exclude)
-      case "$ex" in /*) ;; *) ex="$root/$ex" ;; esac
+      case "$ex" in /*|[A-Za-z]:/*) ;; *) ex="$root/$ex" ;; esac
       mkdir -p "$(dirname "$ex")"
       [ -s "$ex" ] && [ -n "$(tail -c1 "$ex")" ] && printf '\n' >> "$ex"
       printf '/%s.trackside/\n' "$(git -C "$root" rev-parse --show-prefix)" >> "$ex"

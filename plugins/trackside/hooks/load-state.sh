@@ -4,7 +4,7 @@
 # out the binding the way load.sh does instead of waiting for load.sh to write it. It also records the Inbox the chat
 # was shown (inbox-<session>), so the prompt hook can pass on lines added later.
 . "$(dirname "$0")/lib.sh"
-binding=$(chat_binding "$keep" "$sid" "$stitle" "$([ "$src" != clear ] || printf '%s' "$PPID")")
+binding=$(chat_binding "$keep" "$sid" "$stitle" "$([ "$src" != clear ] || printf '%s' "$claude_pid")")
 [ -n "$binding" ] && [ "$binding" != off ] || exit 0
 inbox_seen "$keep" "$sid" "$binding"
 reload_state "$keep" "$binding"

@@ -11,7 +11,7 @@ add() { out+="$1"$'\n'; }
 # trackside titled the chats a user unbound "<track> (unbound)" before 0.26.0; such a title still means "off" after
 # /clear. This records that once per title; it can go once no chat titled that way is still in use.
 [[ "$stitle" != *" (unbound)" ]] || [ -n "$(named_track "$keep" "$stitle")" ] || map_name "$keep" "$stitle" off
-binding=$(chat_binding "$keep" "$sid" "$stitle" "$([ "$src" != clear ] || printf '%s' "$PPID")")
+binding=$(chat_binding "$keep" "$sid" "$stitle" "$([ "$src" != clear ] || printf '%s' "$claude_pid")")
 [ -z "$stitle" ] || printf '%s\n' "$stitle" > "$st/seen-$sid"
 [ -f "$st/wt-$sid" ] || printf '%s\n' "$worktree" > "$st/wt-$sid"
 # A chat with no binding still claims its desktop link, so a claude started from inside it can't take the link over.
