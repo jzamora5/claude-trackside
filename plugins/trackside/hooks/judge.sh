@@ -25,7 +25,7 @@ if [ "${jc:-}" = "$c" ]; then
   [[ "${jt:-}" =~ ^[0-9]+$ ]] || jt=0
   [ "$step" -gt 0 ] && [ "$tokens" -ge $(( jt + step )) ] || exit 0
 fi
-size_due "$st" "$sid" "$tokens" "$model" "${point:-}" && exit 0
+size_due "$st" "$sid" "$tokens" "$model" "${point:-}" "$(window_setting "$proj" "$model")" && exit 0
 cli=$(command -v claude 2>/dev/null || printf '%s' "${CLAUDE_CODE_EXECPATH:-}")
 [ -n "$cli" ] && [ -x "$cli" ] || exit 0
 echo "$c $tokens" > "$st/judged-$sid"

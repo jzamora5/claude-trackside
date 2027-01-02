@@ -446,22 +446,32 @@ note_drop() {
 compactions() { local c; c=$(cat "$1/compactions-$2" 2>/dev/null); [[ "$c" =~ ^[0-9]+$ ]] && echo "$c" || echo 0; }
 
 # context_usage <transcript>: "<tokens> <model> <compaction size>" for the main chat, read from the end of its
-# transcript: the context its last reply was sent with, its model, and the size at which it last compacted on its own
-# (0 when that isn't in the last 3 MB). Prints nothing when no reply is. Tokens are 0 while the last compaction comes
-# after the last reply: the reply's size is from before it, and in real transcripts a /compact writes no reply before
-# the next message. Transcripts reach tens of megabytes, and this
-# runs at every message, so it reads only the end, which holds the last reply many times over.
+# transcript: the context its last reply was sent with, its model, and the size at which it last compacted because it was
+# full (0 when that isn't in the last 3 MB). Claude Code also compacts a chat left idle for about an hour, from 200K
+# tokens up and under the same "auto" trigger (documented; seen 2026-12), which says nothing about where a full one
+# does, so an automatic compaction half an hour or more after the last reply isn't counted. Prints nothing when no reply
+# is in those 3 MB. Tokens are 0 while the last compaction comes after the last reply: the reply's size is from before
+# it, and in real transcripts a /compact writes no reply before the next message. Transcripts reach tens of megabytes,
+# and this runs at every message, so it reads only the end, which holds the last reply many times over.
 context_usage() {
   [ -f "$1" ] || return 0
   tail -c 3000000 "$1" 2>/dev/null | grep -E '"type":"assistant"|"subtype":"compact_boundary"' |
     jq -R -s -r '[split("\n")[] | fromjson? | select(.isSidechain != true)] as $l
       | ([$l | to_entries[] | select(.value.type == "assistant" and .value.message.usage != null and .value.message.model != "<synthetic>")] | last) as $ae
       | ([$l | to_entries[] | select(.value.subtype == "compact_boundary")] | last) as $be
-      | ([$l[] | select(.subtype == "compact_boundary" and .compactMetadata.trigger == "auto")] | last) as $b
+      | def secs: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+        # since: when the last reply before this point was sent; with no reply known before it, it is taken as idle.
+        def idle($since): .timestamp as $at | if $at == null then false elif $since == null then true
+          else (try (($at | secs) - ($since | secs) >= 1800) catch true) end;
+      (reduce $l[] as $x ({since: null, size: 0};
+          if $x.type == "assistant" then (if $x.message.usage != null and $x.message.model != "<synthetic>" then .since = $x.timestamp else . end)
+          elif $x.subtype == "compact_boundary" and $x.compactMetadata.trigger == "auto" then
+            .since as $since | if ($x | idle($since)) then . else .size = ($x.compactMetadata.preTokens // 0) end
+          else . end) | .size) as $full
       | if $ae == null then empty else $ae.value as $a
         | (if $be != null and $be.key > $ae.key then 0
            else ([$a.message.usage | .input_tokens, .cache_read_input_tokens, .cache_creation_input_tokens | numbers] | add // 0) end) as $t
-        | "\($t) \($a.message.model | gsub("[^A-Za-z0-9._-]"; "_")) \($b.compactMetadata.preTokens // 0)"
+        | "\($t) \($a.message.model | gsub("[^A-Za-z0-9._-]"; "_")) \($full)"
         end' 2>/dev/null
 }
 
@@ -470,27 +480,58 @@ context_usage() {
 # filling up, and a window setting that small would have the offer of a fresh chat come almost at once.
 min_window=100000
 
-# compact_point <state dir> <model> [this chat's last compaction size]: the context size at which the chat compacts on its
-# own: CLAUDE_CODE_AUTO_COMPACT_WINDOW when it holds a value Claude Code accepts, else the size this chat last compacted
-# at on its own, else the largest one trackside has seen for the model. A chat's own size comes first because one model
-# runs with windows of different sizes. Prints nothing until one is known.
-compact_point() {
-  local w="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}"
-  if [[ "$w" =~ ^[0-9]+$ ]] && [ "$w" -ge "$min_window" ]; then echo "$w"; return; fi
-  if [[ "${3:-}" =~ ^[0-9]+$ ]] && [ "$3" -ge "$min_window" ]; then echo "$3"; return; fi
-  cat "$1/limit-$2" 2>/dev/null || true
+# window_setting <project dir> <model>: the autoCompactWindow in Claude Code's settings for the model, a size or "auto":
+# the first of the project's local settings, its shared ones and the user's that has one, where a model's own entry
+# comes before the one for every model. Entries go by a model's name without its date or [1m]. Managed settings aren't read.
+window_setting() {
+  local m="${2%_1m_}" f
+  [[ "$m" =~ ^(.+)-[0-9]{8}$ ]] && m=${BASH_REMATCH[1]}
+  # Each file ends with a separator JSON can't hold, so one jq call reads them all and a broken one is skipped.
+  for f in "$1/.claude/settings.local.json" "$1/.claude/settings.json" "${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/settings.json"; do
+    [ ! -f "$f" ] || { cat "$f"; printf '\036'; }
+  done 2>/dev/null | jq -R -s -r --arg m "$m" \
+    '[split("\u001e")[] | fromjson? | (.modelSettings[$m].autoCompactWindow? // .autoCompactWindow?) // empty] | first // empty' 2>/dev/null
 }
 
-# size_due <state dir> <session id> <tokens> <model> [this chat's last compaction size]: true once the chat has compacted
-# TRACKSIDE_COMPACT_LIMIT times (default 2), or its context has reached TRACKSIDE_OFFER_PERCENT (default 90) of where it
-# compacts. After a second compaction the chat works from a summary of a summary, and at 90% a reply or two remain
+# learn_limit <state dir> <model> <this chat's last compaction size> <tokens> <window setting>: keeps the largest size at
+# which a full chat on the model compacted in limit-<model>, with the setting it ran under, since a size from another
+# setting says nothing about this one. A chat that is past it shows it was wrong, so it's removed: before 0.30.1 it could
+# come from a chat that was only idle.
+learn_limit() {
+  local old="" set="" size="${3:-}" now="${4:-}"
+  read -r old set 2>/dev/null < "$1/limit-$2" || true
+  [[ "$old" =~ ^[0-9]+$ ]] && [ "$set" = "$5" ] || old=0
+  if [ "$old" -gt 0 ] && [[ "$now" =~ ^[0-9]+$ ]] && [ "$now" -gt "$old" ]; then rm -f "$1/limit-$2"; old=0; fi
+  [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -ge "$min_window" ] && [ "$size" -gt "$old" ] || return 0
+  echo "$size${5:+ $5}" > "$1/limit-$2"
+}
+
+# compact_point <state dir> <model> <this chat's last compaction size> <tokens> <window setting>: the context size at
+# which the chat compacts on its own: CLAUDE_CODE_AUTO_COMPACT_WINDOW when it holds a value Claude Code accepts, else the
+# size this chat last compacted at when full, else the largest one seen for the model under the same setting, else the
+# setting. A chat's own size comes first because one model runs with windows of different sizes, and sizes seen come
+# before the setting because Claude Code caps that at the model's context window. A size the chat has already passed
+# isn't where it compacts. Prints nothing until one is known.
+compact_point() {
+  local w="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" now="${4:-0}" old="" set=""
+  [[ "$now" =~ ^[0-9]+$ ]] || now=0
+  if [[ "$w" =~ ^[0-9]+$ ]] && [ "$w" -ge "$min_window" ]; then echo "$w"; return; fi
+  if [[ "${3:-}" =~ ^[0-9]+$ ]] && [ "$3" -ge "$min_window" ] && [ "$3" -ge "$now" ]; then echo "$3"; return; fi
+  read -r old set 2>/dev/null < "$1/limit-$2" || true
+  if [[ "$old" =~ ^[0-9]+$ ]] && [ "$set" = "${5:-}" ] && [ "$old" -ge "$now" ]; then echo "$old"; return; fi
+  if [[ "${5:-}" =~ ^[0-9]+$ ]] && [ "$5" -ge "$min_window" ]; then echo "$5"; fi
+}
+
+# size_due <state dir> <session id> <tokens> <model> <this chat's last compaction size> <window setting>: true once the
+# chat has compacted TRACKSIDE_COMPACT_LIMIT times (default 2), or its context has reached TRACKSIDE_OFFER_PERCENT
+# (default 90) of where it compacts. After a second compaction the chat works from a summary of a summary, and at 90% a reply or two remain
 # before it compacts on its own. COMPACT_LIMIT, the setting's name before 0.27.0, still works.
 size_due() {
   local lim="${TRACKSIDE_COMPACT_LIMIT:-${COMPACT_LIMIT:-2}}" pct="${TRACKSIDE_OFFER_PERCENT:-90}" cp
   [[ "$lim" =~ ^[0-9]+$ ]] || lim=2
   [[ "$pct" =~ ^[0-9]+$ ]] || pct=90
   [ "$(compactions "$1" "$2")" -ge "$lim" ] && return 0
-  cp=$(compact_point "$1" "$4" "${5:-}")
+  cp=$(compact_point "$1" "$4" "${5:-}" "$3" "${6:-}")
   [[ "$cp" =~ ^[0-9]+$ ]] && [[ "$3" =~ ^[0-9]+$ ]] && [ $(( $3 * 100 )) -ge $(( cp * pct )) ]
 }
 

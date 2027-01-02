@@ -10,7 +10,7 @@ trap 'rm -rf "$R"' EXIT
 export CLAUDE_PROJECT_DIR="$R"
 # Settings and git configuration from the machine running the tests don't apply, its global ignore file included.
 unset ${!TRACKSIDE_@} COMPACT_LIMIT CLAUDE_CODE_AUTO_COMPACT_WINDOW CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_HOST_SESSION_ID CLAUDE_PID
-export XDG_CONFIG_HOME="$R/no-config" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+export XDG_CONFIG_HOME="$R/no-config" CLAUDE_CONFIG_DIR="$R/no-config" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 K="$R/.trackside"
 st="$K/.state"
 pass=0; fail=0
@@ -746,7 +746,7 @@ tx() { printf '{"type":"assistant","isSidechain":false,"message":{"model":"%s","
 bnd() { printf '{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"%s","preTokens":%s}}\n' "$2" "$3" >> "$1"; }
 lp() { hook bind "{\"session_id\":\"$1\",\"prompt\":\"next\",\"transcript_path\":\"$2\"}"; }
 ctx() { jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$1"; }
-for c in l1 l2 l3 l4 l6; do printf 'shop/tickets\n' > "$st/track-$c"; done
+for c in l1 l2 l3 l4 l6 l8 l9; do printf 'shop/tickets\n' > "$st/track-$c"; done
 tx "$R/l1.jsonl" 300000
 out=$(lp l1 "$R/l1.jsonl")
 ok "a chat with nothing known about where it compacts isn't offered anything" '[ -z "$out" ]'
@@ -778,6 +778,46 @@ out=$(ctx "$(lp l1 "$R/l1b.jsonl")")
 ok "and again after the next compaction" '[[ "$out" == "This chat'"'"'s context is about 900K tokens, 92% of the 970K at which it compacts, and it has compacted 1 time(s). Offer once"* ]]'
 out=$(TRACKSIDE_OFFER_PERCENT=95 lp l2 "$R/l1b.jsonl")
 ok "TRACKSIDE_OFFER_PERCENT moves the line" '[ -z "$out" ]'
+# Claude Code compacts a chat left idle for an hour too, with the same "auto" trigger, far below where a full one does.
+at_tx() { tx "$1" "$3" "${4:-m-1}"; edit_last "$1" "$2"; }
+at_bnd() { bnd "$1" auto "$3"; edit_last "$1" "$2"; }
+edit_last() { sed -e '$s/^{/{"timestamp":"'"$2"'",/' "$1" > "$1.new" && mv "$1.new" "$1"; }
+at_tx "$R/l8.jsonl" 2026-12-26T18:17:02.101Z 223000 m-8; at_bnd "$R/l8.jsonl" 2026-12-26T19:18:02.831Z 225576; at_tx "$R/l8.jsonl" 2026-12-26T19:19:02.000Z 31000 m-8
+lp l8 "$R/l8.jsonl" >/dev/null
+ok "a compaction of an idle chat doesn't say where a model compacts" '[ ! -f "$st/limit-m-8" ]'
+at_tx "$R/l8.jsonl" 2026-12-26T19:30:00.500Z 210000 m-8
+out=$(lp l8 "$R/l8.jsonl")
+ok "nor where that chat does" '[ -z "$out" ]'
+at_tx "$R/l8.jsonl" 2026-12-26T20:00:00.500Z 966000 m-8; at_bnd "$R/l8.jsonl" 2026-12-26T20:04:10.000Z 968000; at_tx "$R/l8.jsonl" 2026-12-26T20:05:00.500Z 31000 m-8
+lp l8 "$R/l8.jsonl" >/dev/null
+ok "a full chat's, minutes after its last reply, does" '[ "$(cat "$st/limit-m-8")" = 968000 ]'
+at_bnd "$R/l8.jsonl" 2026-12-27T20:04:10.000Z 226000; at_tx "$R/l8.jsonl" 2026-12-27T20:05:00.500Z 220000 m-8
+out=$(lp l8 "$R/l8.jsonl")
+ok "and stays the chat's own size after an idle one" '[ -z "$out" ]'
+# A limit saved from an idle chat by an earlier version.
+echo 225576 > "$st/limit-m-9"; tx "$R/l9.jsonl" 232000 m-9
+out=$(lp l9 "$R/l9.jsonl")
+ok "a saved size the chat is already past is dropped, and isn't a reason for an offer" '[ -z "$out" ] && [ ! -f "$st/limit-m-9" ]'
+uc="$R/no-config"; mkdir -p "$uc" "$R/.claude"
+echo 225576 > "$st/limit-m-9"; tx "$R/l9b.jsonl" 210000 m-9
+printf '{"modelSettings": {"m-9": {"autoCompactWindow": 1000000}}, "autoCompactWindow": 220000}\n' > "$uc/settings.json"
+out=$(lp l9 "$R/l9b.jsonl")
+ok "the model's autoCompactWindow in Claude Code's settings comes before a size saved without it" '[ -z "$out" ]'
+tx "$R/l9b.jsonl" 910000 'm-9[1m]'
+out=$(ctx "$(lp l9 "$R/l9b.jsonl")")
+ok "and the offer comes at 90% of it, for the model's [1m] name too" '[[ "$out" == "This chat'"'"'s context is about 910K tokens, 91% of the 1000K at which it compacts. Offer once"* ]]'
+rm -f "$st/offered-l9"; echo "200000 1000000" > "$st/limit-m-9"; tx "$R/l9c.jsonl" 190000 m-9-20261201; cp "$st/limit-m-9" "$st/limit-m-9-20261201"
+out=$(ctx "$(lp l9 "$R/l9c.jsonl")")
+ok "a size seen under that same setting comes before it, since a model's own window can be smaller, and a dated name finds it too" '[[ "$out" == *"95% of the 200K at which it compacts. Offer once"* ]]'
+rm -f "$st/offered-l9" "$st"/limit-m-9*
+tx "$R/l9d.jsonl" 205000 m-9
+printf '{"autoCompactWindow": 220000}\n' > "$R/.claude/settings.json"
+out=$(ctx "$(lp l9 "$R/l9d.jsonl")")
+ok "the project's settings come before the user's" '[[ "$out" == *"93% of the 220K at which it compacts. Offer once"* ]]'
+rm -f "$st/offered-l9"; printf '{"autoCompactWindow": 22' > "$R/.claude/settings.local.json"; printf '{"modelSettings": {"m-9": {"autoCompactWindow": "auto"}}, "autoCompactWindow": 220000}\n' > "$R/.claude/settings.json"
+out=$(lp l9 "$R/l9d.jsonl")
+ok "a broken settings file is skipped, and auto leaves the size unknown" '[ -z "$out" ]'
+rm -f "$uc/settings.json" "$R/.claude/settings.json" "$R/.claude/settings.local.json"
 tx "$R/l2.jsonl" 190000
 out=$(ctx "$(CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 lp l2 "$R/l2.jsonl")")
 ok "a size set in CLAUDE_CODE_AUTO_COMPACT_WINDOW comes first" '[[ "$out" == "This chat'"'"'s context is about 190K tokens, 95% of the 200K at which it compacts. Offer once"* ]]'
