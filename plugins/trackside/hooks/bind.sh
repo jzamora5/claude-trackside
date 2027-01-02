@@ -99,9 +99,10 @@ offer=""
 warn=""
 if [ -n "$binding" ] && [ -z "$command_prompt" ] && [ -z "$worktree" ] && [ ! -f "$st/whole-$sid" ]; then
   read -r tokens model point <<<"$(context_usage "$transcript")"
-  if [[ "${point:-}" =~ ^[0-9]+$ ]] && [ "$point" -ge "$min_window" ] && [ -n "$model" ]; then
-    old=$(cat "$st/limit-$model" 2>/dev/null); [[ "$old" =~ ^[0-9]+$ ]] || old=0
-    [ "$point" -le "$old" ] || echo "$point" > "$st/limit-$model"
+  window=""
+  if [ -n "${model:-}" ]; then
+    window=$(window_setting "$proj" "$model")
+    learn_limit "$st" "$model" "${point:-}" "${tokens:-}" "$window"
   fi
   c=$(compactions "$st" "$sid")
   due=""; [ "$(cat "$st/offered-$sid" 2>/dev/null)" = "$c" ] || due=1
@@ -111,10 +112,10 @@ if [ -n "$binding" ] && [ -z "$command_prompt" ] && [ -z "$worktree" ] && [ ! -f
     # The agent doesn't always pass findings on, so the user is shown them, and the agent is told they were.
     warn="trackside's context check: this chat's recent replies disagree with $binding's files:"$'\n'"$found"$'\n'"If the chat got it wrong, /trackside:fresh saves the track, then clears this chat."
     offer="trackside's context check compared this chat's recent replies with the track's files and found the disagreements below. The user was just shown this list and the /trackside:fresh suggestion, so don't repeat either. Before the rest of your reply, act on each in a line: if a reply of yours was wrong, correct it; if the track looks out of date, say what you'd change in it and ask before editing it, since it holds decisions the user made."$'\n'"$found"
-  elif [ -n "$due" ] && size_due "$st" "$sid" "${tokens:-}" "${model:-}" "${point:-}"; then
+  elif [ -n "$due" ] && size_due "$st" "$sid" "${tokens:-}" "${model:-}" "${point:-}" "$window"; then
     if [[ "${tokens:-}" =~ ^[0-9]+$ ]] && [ "$tokens" -gt 0 ]; then
       offer="This chat's context is about $((tokens / 1000))K tokens"
-      cp=$(compact_point "$st" "$model" "${point:-}")
+      cp=$(compact_point "$st" "$model" "${point:-}" "$tokens" "$window")
       [[ "$cp" =~ ^[1-9][0-9]*$ ]] && offer+=", $((tokens * 100 / cp))% of the $((cp / 1000))K at which it compacts"
       [ "$c" = 0 ] || offer+=", and it has compacted $c time(s)"
     else

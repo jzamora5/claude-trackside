@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.30.1 · 2027-01-01
+
+A chat could be offered a fresh start, as "very long", when it was less than a quarter full.
+- trackside learned where a model's chats compact from any automatic compaction. Claude Code also compacts a chat left idle for about an hour, from 200K tokens up, so one idle chat could set a 1M model's size at 225K, and every later chat was offered a clear from about 203K. Those compactions no longer count.
+- The `autoCompactWindow` in Claude Code's settings, for the model or for all, is used until a full chat shows the real size.
+- A wrong size saved by an earlier version is ignored when that setting is there, and dropped once a chat is past it.
+
 ## 0.30.0 · 2026-12-24
 
 trackside works on Windows, in Git Bash with `jq` installed. Before, no hook started there: each failed with an error at every message, so nothing was saved or reloaded.

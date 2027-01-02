@@ -94,7 +94,13 @@ The `STATE.md` output always includes its Current and Next step, then its Inbox.
 - keep the chat whole (`/trackside:whole`);
 - carry on. It asks again only after the next compaction.
 
-The compaction size is `CLAUDE_CODE_AUTO_COMPACT_WINDOW` when you set it, else the size at which this chat last compacted on its own, else the largest automatic compaction trackside has seen for that model. A chat's own size comes first because one model runs with windows of different sizes.
+The compaction size is the first of these that's known:
+- `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, when you set it;
+- the size at which this chat last compacted because it was full, since one model runs with windows of different sizes;
+- the largest size at which trackside has seen a full chat on that model compact, under the same `autoCompactWindow`;
+- `autoCompactWindow` in Claude Code's settings, for that model or for all: the project's local settings, its shared ones, then yours. Managed settings aren't read. It comes last because Claude Code caps it at the model's context window.
+
+Claude Code also compacts a chat left idle for about an hour, from 200K tokens up, and its transcript marks that as automatic too. So an automatic compaction half an hour or more after the last reply doesn't count as a full chat, and a saved size that a chat is already past is dropped.
 
 **`/trackside:fresh`** saves the track, then clears the chat. In the desktop app it asks the app to clear the chat when the reply ends. In VS Code and the terminal, where `/clear` would leave the chat in the list beside a new one with the same name, it has you type `/compact` instead, which keeps one chat. trackside gives that compaction its instructions, to keep only the current task since the track's files hold the rest, and it starts the count of compactions over, like a clear. Only a `/compact` you type within an hour of fresh's reply counts; an automatic compaction gets no such instructions. In the desktop app you type only `/trackside:fresh`, elsewhere `/compact` after it, and either way the chat reloads the track on its own. It runs:
 - when you type it;
