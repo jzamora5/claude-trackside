@@ -524,8 +524,8 @@ compact_point() {
 
 # size_due <state dir> <session id> <tokens> <model> <this chat's last compaction size> <window setting>: true once the
 # chat has compacted TRACKSIDE_COMPACT_LIMIT times (default 2), or its context has reached TRACKSIDE_OFFER_PERCENT
-# (default 90) of where it compacts. After a second compaction the chat works from a summary of a summary, and at 90% a reply or two remain
-# before it compacts on its own. COMPACT_LIMIT, the setting's name before 0.27.0, still works.
+# (default 90) of where it compacts. After a second compaction the chat works from a summary of a summary, and at 90% a
+# reply or two remain before it compacts on its own. COMPACT_LIMIT, the setting's name before 0.27.0, still works.
 size_due() {
   local lim="${TRACKSIDE_COMPACT_LIMIT:-${COMPACT_LIMIT:-2}}" pct="${TRACKSIDE_OFFER_PERCENT:-90}" cp
   [[ "$lim" =~ ^[0-9]+$ ]] || lim=2
